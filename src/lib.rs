@@ -9,6 +9,7 @@ pub mod provider;
 pub mod scheduler;
 pub mod script;
 pub mod tools;
+pub mod ui;
 pub mod log;
 pub mod loops;
 pub mod mcp;

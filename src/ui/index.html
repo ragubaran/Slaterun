@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Slaterun</title>
+<style>
+  :root { --bg: #fff; --fg: #1a1a1a; --muted: #666; --line: #e5e5e5; --accent: #2563eb; --warn: #b45309; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111; --fg: #eee; --muted: #999; --line: #2a2a2a; --accent: #60a5fa; --warn: #f59e0b; }
+  }
+  body { margin: 0; font: 14px/1.4 system-ui, sans-serif; background: var(--bg); color: var(--fg);
+         display: grid; grid-template-columns: 260px 1fr; height: 100vh; }
+  nav { border-right: 1px solid var(--line); overflow: auto; }
+  nav button { display: block; width: 100%; text-align: left; padding: 8px 12px; border: 0;
+               border-bottom: 1px solid var(--line); background: none; color: inherit; font: inherit; cursor: pointer; }
+  nav button.on { background: var(--line); }
+  main { overflow: auto; padding: 12px 16px; }
+  h1 { font-size: 16px; }
+  table { border-collapse: collapse; width: 100%; font: 12px ui-monospace, monospace; }
+  td { border-bottom: 1px solid var(--line); padding: 4px 6px; vertical-align: top; }
+  td.payload { white-space: pre-wrap; word-break: break-word; }
+  .muted { color: var(--muted); }
+  tr.wake td:nth-child(2), tr.board\.write td:nth-child(2) { color: var(--accent); }
+  tr.run\.stop td:nth-child(2), tr.board\.reject td:nth-child(2), tr.script\.error td:nth-child(2) { color: var(--warn); }
+  tr.run\.end td:nth-child(2) { font-weight: 600; }
+  @media (max-width: 700px) {
+    body { grid-template-columns: 1fr; grid-template-rows: 30vh 1fr; }
+    nav { border-right: 0; border-bottom: 1px solid var(--line); }
+  }
+</style>
+</head>
+<body>
+<nav id="runs"></nav>
+<main>
+  <h1 id="title" class="muted">Pick a run</h1>
+  <p id="total" class="muted"></p>
+  <table><tbody id="events"></tbody></table>
+</main>
+<script>
+// Payloads hold model output: build every node with textContent, never markup.
+const $ = (id) => document.getElementById(id);
+let source = null;
+let current = null;
+
+function cell(text, cls) {
+  const td = document.createElement("td");
+  td.textContent = text;
+  if (cls) td.className = cls;
+  return td;
+}
+
+function addEvents(events) {
+  for (const e of events) {
+    const tr = document.createElement("tr");
+    tr.className = e.kind;
+    tr.append(cell("#" + e.seq, "muted"), cell(e.kind), cell(e.agent || ""), cell(JSON.stringify(e.payload), "payload"));
+    $("events").append(tr);
+    if (e.kind === "cost") $("total").textContent = "spent $" + Number(e.payload.total).toFixed(4);
+  }
+}
+
+function show(run) {
+  if (source) source.close();
+  current = run.run_id;
+  $("events").replaceChildren();
+  $("total").textContent = "";
+  $("title").textContent = "run " + run.run_id + " · " + run.status;
+  for (const b of $("runs").children) b.classList.toggle("on", b.dataset.id === current);
+  source = new EventSource("/api/runs/" + encodeURIComponent(run.run_id) + "/stream");
+  source.onmessage = (m) => addEvents(JSON.parse(m.data));
+}
+
+async function loadRuns() {
+  const runs = await (await fetch("/api/runs")).json();
+  $("runs").replaceChildren(...runs.map((r) => {
+    const b = document.createElement("button");
+    b.dataset.id = r.run_id;
+    b.textContent = r.run_id + "  " + r.status + (r.replay_of ? "  (replay)" : "");
+    b.classList.toggle("on", r.run_id === current);
+    b.onclick = () => show(r);
+    return b;
+  }));
+}
+
+loadRuns();
+setInterval(loadRuns, 3000);
+</script>
+</body>
+</html>
