@@ -5,5 +5,6 @@ pub mod check;
 pub mod config;
 pub mod effects;
 pub mod provider;
+pub mod script;
 pub mod log;
 pub mod loops;
