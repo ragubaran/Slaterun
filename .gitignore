@@ -1,1 +1,9 @@
 .worktrees/
+
+
+# Added by cargo
+
+/target
+*.db
+*.db-wal
+*.db-shm
