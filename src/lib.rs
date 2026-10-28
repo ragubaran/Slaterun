@@ -8,3 +8,4 @@ pub mod provider;
 pub mod script;
 pub mod log;
 pub mod loops;
+pub mod mcp;
