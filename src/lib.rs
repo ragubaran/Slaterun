@@ -1,3 +1,4 @@
+pub mod agent;
 pub mod board;
 pub mod budget;
 pub mod canon;
@@ -5,6 +6,7 @@ pub mod check;
 pub mod config;
 pub mod effects;
 pub mod provider;
+pub mod scheduler;
 pub mod script;
 pub mod tools;
 pub mod log;

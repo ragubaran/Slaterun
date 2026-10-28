@@ -1,0 +1,124 @@
+use crate::agent::{Ctx, StepEnd, model_step, script_step};
+use crate::board::Board;
+use crate::budget::Budget;
+use crate::config::{self, Config, Toolset};
+use crate::effects::{Effects, Mode, Recorded};
+use crate::log::Log;
+use crate::loops::LoopDetector;
+use crate::mcp::Mcp;
+use crate::provider::{Providers, ToolDef};
+use crate::tools::{self, AgentTools, ListedMcp};
+use anyhow::{Result, anyhow};
+use serde_json::json;
+use std::collections::{BTreeMap, VecDeque};
+use std::path::Path;
+use std::time::Duration;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outcome {
+    pub run_id: String,
+    pub status: String,
+    pub head: Option<String>,
+}
+
+/// Runs a config to completion. Errors inside the run end it with status `error`.
+pub async fn run(cfg: &Config, config_text: &str, log: &Log, mode: Mode, replay_of: Option<&str>) -> Result<Outcome> {
+    let run_id = log.start_run(config_text, replay_of)?;
+    let (status, error) = match drive(cfg, log, &run_id, mode).await {
+        Ok(status) => (status, None),
+        Err(e) => ("error".to_string(), Some(format!("{e:#}"))),
+    };
+    log.append(&run_id, "run.end", None, json!({"status": status, "error": error}))?;
+    log.finish(&run_id, &status)?;
+    let head = log.run(&run_id)?.and_then(|(info, _)| info.head);
+    Ok(Outcome { run_id, status, head })
+}
+
+/// Re-runs a recorded run from its own events. Identical means the same head ID.
+pub async fn replay(log: &Log, run_id: &str) -> Result<(Outcome, bool)> {
+    let (original, text) = log.run(run_id)?.ok_or_else(|| anyhow!("no run `{run_id}`"))?;
+    let cfg = config::parse(&text, Path::new("."))?;
+    let recorded = Recorded::from_events(&log.events(run_id, 0)?);
+    let outcome = run(&cfg, &text, log, Mode::Replay(recorded), Some(run_id)).await?;
+    let identical = outcome.head.is_some() && outcome.head == original.head;
+    Ok((outcome, identical))
+}
+
+async fn drive(cfg: &Config, log: &Log, run_id: &str, mode: Mode) -> Result<String> {
+    log.append(run_id, "run.start", None, json!({}))?;
+    let providers = Providers::new(cfg);
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(600)).build()?;
+    let mut effects = Effects::new(mode);
+    let mut mcp = Mcp::default();
+    let mut agent_tools: BTreeMap<String, AgentTools> = BTreeMap::new();
+    for (name, agent) in cfg.agents.iter().filter(|(_, a)| a.model.is_some()) {
+        let mut listed = Vec::new();
+        for ts in &agent.toolsets {
+            if let Toolset::Mcp { command, args, approve } = ts {
+                let slot = mcp.reserve();
+                let base = cfg.base_dir.as_path();
+                let m = &mut mcp;
+                let request = json!({"command": command, "args": args});
+                let (_, value) = effects
+                    .run(log, run_id, "mcp.list", Some(name.as_str()), request, move || {
+                        Mcp::connect(m, slot, command, args, base)
+                    })
+                    .await?;
+                let tools: Vec<ToolDef> = serde_json::from_value(value)?;
+                listed.push(ListedMcp { slot, approve: *approve, tools });
+            }
+        }
+        agent_tools.insert(name.clone(), tools::build(cfg, agent, &listed)?);
+    }
+    let mut ctx = Ctx {
+        cfg,
+        log,
+        run_id,
+        providers: &providers,
+        client: &client,
+        mcp: &mcp,
+        effects,
+        budget: Budget::new(&cfg.run.budget),
+        loops: LoopDetector::default(),
+        board: Board::default(),
+    };
+    for (kind, data) in &cfg.run.post {
+        let entry = ctx.board.push(kind, data.clone(), "run");
+        log.append(run_id, "board.write", None, json!(entry))?;
+    }
+    let mut queue: VecDeque<(String, usize)> = VecDeque::new();
+    let mut scanned = 0;
+    loop {
+        while scanned < ctx.board.entries.len() {
+            let kind = ctx.board.entries[scanned].kind.clone();
+            if cfg.run.until.as_deref() == Some(kind.as_str()) {
+                return Ok("done".into());
+            }
+            for (name, agent) in &cfg.agents {
+                if agent.on.kind() == kind && ctx.board.count_upto(&kind, scanned) >= agent.on.min() {
+                    queue.push_back((name.clone(), scanned));
+                }
+            }
+            scanned += 1;
+        }
+        let Some((name, idx)) = queue.pop_front() else { return Ok("quiet".into()) };
+        if let Err(why) = ctx.budget.step() {
+            log.append(run_id, "run.stop", None, json!({"reason": why}))?;
+            return Ok("budget".into());
+        }
+        let trigger = ctx.board.entries[idx].clone();
+        log.append(run_id, "wake", Some(name.as_str()), json!({"entry": trigger.n}))?;
+        let agent = &cfg.agents[&name];
+        let end = match agent.model {
+            Some(_) => model_step(&mut ctx, &name, agent, &agent_tools[&name], &trigger).await?,
+            None => script_step(&mut ctx, &name, agent, &trigger).await?,
+        };
+        let (status, why) = match end {
+            StepEnd::Done => continue,
+            StepEnd::Budget(why) => ("budget", why),
+            StepEnd::Loop(why) => ("loop", why),
+        };
+        log.append(run_id, "run.stop", None, json!({"reason": why}))?;
+        return Ok(status.into());
+    }
+}
