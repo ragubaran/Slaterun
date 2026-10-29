@@ -252,11 +252,23 @@ fn parse_openai(raw: &Value) -> Result<Reply> {
             calls
                 .iter()
                 .map(|c| {
-                    let text = c["function"]["arguments"].as_str().unwrap_or("{}");
+                    let raw_args = &c["function"]["arguments"];
+                    let args = if raw_args.is_null() {
+                        json!({})
+                    } else if let Some(text) = raw_args.as_str() {
+                        serde_json::from_str::<Value>(text)
+                            .ok()
+                            .filter(Value::is_object)
+                            .unwrap_or_else(|| json!({"_invalid_json": text}))
+                    } else if raw_args.is_object() {
+                        raw_args.clone()
+                    } else {
+                        json!({"_invalid_json": raw_args.to_string()})
+                    };
                     ToolCall {
                         id: c["id"].as_str().unwrap_or_default().to_string(),
                         name: c["function"]["name"].as_str().unwrap_or_default().to_string(),
-                        args: serde_json::from_str(text).unwrap_or_else(|_| json!({"_invalid_json": text})),
+                        args,
                     }
                 })
                 .collect()
@@ -389,6 +401,17 @@ mod tests {
         assert_eq!(r.usage, Usage { input: 60, output: 7, cache_read: 40, cache_write: 0 });
         assert!(r.raw_assistant.get("refusal").is_none());
         assert!(openai(false, "max_tokens").parse(&json!({"error": "x"})).is_err());
+    }
+
+    #[test]
+    fn openai_parse_accepts_object_arguments_and_rejects_non_object_json() {
+        let raw = json!({"choices": [{"message": {"role": "assistant", "content": null, "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "post", "arguments": {"kind": "finding"}}},
+            {"id": "c2", "type": "function", "function": {"name": "think", "arguments": "[1,2,3]"}}]}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 1}});
+        let r = openai(false, "max_tokens").parse(&raw).unwrap();
+        assert_eq!(r.calls[0].args, json!({"kind": "finding"}));
+        assert_eq!(r.calls[1].args, json!({"_invalid_json": "[1,2,3]"}));
     }
 
     #[test]

@@ -73,6 +73,15 @@ mod tests {
     }
 
     #[test]
+    fn reserve_allows_worst_case_exactly_at_the_limit() {
+        // worst case: 1000 tokens x $2/M + 500 out x $10/M = $0.007, exactly the limit.
+        let b = Budget::new(&BudgetCfg { usd: Some(0.007), steps: None });
+        assert!(b.reserve(Some(&P), 2000, 500).is_ok());
+        let b = Budget::new(&BudgetCfg { usd: Some(0.0069999), steps: None });
+        assert!(b.reserve(Some(&P), 2000, 500).is_err());
+    }
+
+    #[test]
     fn cjk_input_is_overestimated() {
         let text = "数".repeat(1000); // about 1000 real tokens, 3000 UTF-8 bytes
         let b = Budget::new(&BudgetCfg { usd: Some(0.0025), steps: None });

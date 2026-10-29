@@ -93,7 +93,7 @@ pub struct FunctionCfg {
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum Trigger {
     Kind(String),
     Min { kind: String, min: usize },
@@ -205,6 +205,18 @@ pub fn parse(text: &str, base_dir: &Path) -> Result<Config> {
 pub fn validate(cfg: &Config) -> Vec<String> {
     let mut errs = Vec::new();
     let known = |k: &str| cfg.board.contains_key(k);
+    for (model, p) in &cfg.models {
+        for (field, v) in [("input", p.input), ("output", p.output)] {
+            if v < 0.0 {
+                errs.push(format!("model `{model}`: `{field}` price must not be negative"));
+            }
+        }
+        for (field, v) in [("cached_input", p.cached_input), ("cache_write", p.cache_write)] {
+            if v.is_some_and(|v| v < 0.0) {
+                errs.push(format!("model `{model}`: `{field}` price must not be negative"));
+            }
+        }
+    }
     for (name, a) in &cfg.agents {
         if a.model.is_some() == a.run.is_some() {
             errs.push(format!("agent `{name}`: set exactly one of `model` and `run`"));
@@ -214,6 +226,18 @@ pub fn validate(cfg: &Config) -> Vec<String> {
         }
         if a.on.min() == 0 {
             errs.push(format!("agent `{name}`: `on.min` must be at least 1"));
+        }
+        if a.max_tokens == 0 {
+            errs.push(format!("agent `{name}`: `max_tokens` must be at least 1"));
+        }
+        if a.max_turns == 0 {
+            errs.push(format!("agent `{name}`: `max_turns` must be at least 1"));
+        }
+        if a.loop_threshold == 0 {
+            errs.push(format!("agent `{name}`: `loop_threshold` must be at least 1"));
+        }
+        if a.timeout_secs == 0 {
+            errs.push(format!("agent `{name}`: `timeout_secs` must be at least 1"));
         }
         let kinds = std::iter::once(a.on.kind())
             .chain(a.reads.iter().map(String::as_str))
@@ -329,6 +353,8 @@ run:
     fn rejects_unknown_keys() {
         assert!(errors_of(&GOOD.replace("reads: [question, finding]", "raeds: [question]")).contains("unknown field `raeds`"));
         assert!(errors_of(&GOOD.replace("{ type: shell, approve: auto }", "{ type: shell, aprove: auto }")).contains("unknown field `aprove`"));
+        let e = errors_of(&GOOD.replace("on: { kind: finding, min: 3 }", "on: { kind: finding, min: 3, typo: 1 }"));
+        assert!(e.contains("did not match any variant of untagged enum Trigger"), "{e}");
     }
 
     #[test]
@@ -352,6 +378,24 @@ run:
         assert!(errors_of(&no_prices).contains("no price for `anthropic/claude-sonnet-5-5`"));
         let bad_post = GOOD.replace("question: { text: \"why?\" }", "question: { txt: \"why?\" }");
         assert!(errors_of(&bad_post).contains("run.post `question`"));
+    }
+
+    #[test]
+    fn rejects_negative_prices_and_zero_numeric_bounds() {
+        let bad_price = GOOD.replace(
+            "anthropic/claude-sonnet-5-5: { input: 2.0, output: 10.0, cached_input: 0.2 }",
+            "anthropic/claude-sonnet-5-5: { input: -2.0, output: 10.0, cached_input: 0.2 }",
+        );
+        let e = errors_of(&bad_price);
+        assert!(e.contains("model `anthropic/claude-sonnet-5-5`: `input` price must not be negative"), "{e}");
+
+        let zero_timeout = GOOD.replace("run: [python3, v.py]", "run: [python3, v.py]\n    timeout_secs: 0");
+        let e = errors_of(&zero_timeout);
+        assert!(e.contains("agent `validator`: `timeout_secs` must be at least 1"), "{e}");
+
+        let zero_turns = GOOD.replace("run: [python3, v.py]", "run: [python3, v.py]\n    max_turns: 0");
+        let e = errors_of(&zero_turns);
+        assert!(e.contains("agent `validator`: `max_turns` must be at least 1"), "{e}");
     }
 
     #[test]

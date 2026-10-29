@@ -1,4 +1,5 @@
 use crate::config::Config;
+use crate::tools::BUILTIN_TOOL_NAMES;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[derive(Debug, Default, PartialEq)]
@@ -9,6 +10,11 @@ pub struct Report {
 
 pub fn check(cfg: &Config) -> Report {
     let mut report = Report::default();
+    for name in cfg.functions.keys() {
+        if BUILTIN_TOOL_NAMES.contains(&name.as_str()) {
+            report.warnings.push(format!("function `{name}` collides with the built-in tool of the same name"));
+        }
+    }
     for kind in cfg.board.keys() {
         let mut writers: Vec<&str> =
             cfg.agents.iter().filter(|(_, a)| a.writes.contains(kind)).map(|(n, _)| n.as_str()).collect();
@@ -123,5 +129,12 @@ run:
         let yaml = "board: {a: {}}\nagents:\n  echo: { model: ollama/m, on: a, writes: [a] }\nrun: {}\n";
         let r = check(&parse(yaml, Path::new(".")).unwrap());
         assert!(r.warnings.iter().any(|w| w.contains("echo -> echo")), "{:?}", r.warnings);
+    }
+
+    #[test]
+    fn function_named_after_a_builtin_tool_is_a_warning() {
+        let yaml = "board: {a: {}}\nfunctions:\n  think: { description: x, run: [./x] }\nagents:\n  echo: { model: ollama/m, on: a, writes: [] }\nrun: {}\n";
+        let r = check(&parse(yaml, Path::new(".")).unwrap());
+        assert!(r.warnings.contains(&"function `think` collides with the built-in tool of the same name".to_string()), "{:?}", r.warnings);
     }
 }

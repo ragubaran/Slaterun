@@ -11,6 +11,10 @@ use std::path::{Component, Path, PathBuf};
 
 const SHELL_TIMEOUT_SECS: u64 = 120;
 
+/// Tool names every agent may get from `post` or a built-in toolset; a function sharing one of
+/// these names collides with it as soon as both land on the same agent.
+pub const BUILTIN_TOOL_NAMES: [&str; 5] = ["post", "think", "read_file", "write_file", "shell"];
+
 #[derive(Debug, Clone)]
 enum ToolImpl {
     Think,

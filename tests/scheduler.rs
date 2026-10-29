@@ -87,6 +87,31 @@ async fn research_run_finishes_and_replays_identically_without_responses() {
 }
 
 #[tokio::test]
+async fn replay_detects_divergence_when_a_recorded_result_is_tampered_with() {
+    let (fx, cfg, text) = fixture(RESEARCH, &research_responses());
+    let out = run(&cfg, &text, &fx.log, Mode::Live, None).await.unwrap();
+    assert_eq!(out.status, "done");
+
+    // Tamper with the final model.call's recorded reply text. Nothing downstream consumes it
+    // (the agent is already done), so replay still completes - but with a different head.
+    let raw = rusqlite::Connection::open(fx.dir.path().join("t.db")).unwrap();
+    let (seq, payload): (i64, String) = raw
+        .query_row(
+            "SELECT seq, payload FROM events WHERE run_id = ?1 AND kind = 'model.call' ORDER BY seq DESC LIMIT 1",
+            [&out.run_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert!(payload.contains(r#""content":"done""#), "{payload}");
+    let tampered = payload.replace(r#""content":"done""#, r#""content":"tampered""#);
+    raw.execute("UPDATE events SET payload = ?1 WHERE run_id = ?2 AND seq = ?3", (tampered, &out.run_id, seq)).unwrap();
+
+    let (rep, identical) = replay(&fx.log, &out.run_id).await.unwrap();
+    assert_eq!(rep.status, "done");
+    assert!(!identical, "replay with a tampered result must not report identical heads");
+}
+
+#[tokio::test]
 async fn malformed_tool_arguments_are_rejected_and_the_run_continues() {
     let mut bad = call("c1", "post", json!({}));
     bad["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] = json!("{not json");
