@@ -1,5 +1,7 @@
 # Slaterun v0 Implementation Plan
 
+_Status: shipped, 2026-10-29. All 14 tasks implemented, final-review fixes and the review's Recommendations applied, 53 tests passing, merged to `main`. This file is kept as the historical build record; it is not re-executed._
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build `slaterun` v0 ("easy mode"): one Rust binary that runs YAML-defined agents on a shared board, records every event in a hash-chained SQLite log, replays any run exactly with zero outside calls, caps spend, stops loops, and shows runs in a local web viewer.
