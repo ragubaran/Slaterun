@@ -1,6 +1,6 @@
 # Slaterun
 
-An open-source agent runtime in one binary. Agents coordinate on a shared board, and every step is recorded in a hash-chained log you can watch, replay and test. See [product.md](product.md) and [design.md](design.md).
+An open-source agent runtime in one binary. Agents coordinate on a shared board, and every step is recorded in a hash-chained log you can watch, replay and test. See [product.md](docs/product.md) and [design.md](docs/design.md).
 
 ## Quick start
 
