@@ -84,6 +84,9 @@ Validation errors, reported all at once:
 - Every `model` must be `<provider>/<model-id>`, with a built-in or configured provider. The split is at the first `/`, so Fireworks IDs containing `/` work.
 - A configured provider of kind `openai` needs `base_url`, and one of kind `script` needs `responses`.
 - When `run.budget.usd` is set, every model in use needs an entry under `models`.
+- Model prices (`input`, `output`, `cached_input`, `cache_write`) must not be negative.
+- `max_tokens`, `max_turns`, `loop_threshold` and `timeout_secs` must each be at least 1.
+- A function whose name collides with a built-in tool name (`post`, `think`, `read_file`, `write_file`, `shell`) is caught by `slaterun check` (§12), not `load`, since the collision only matters once an agent combines them.
 
 ## 3. Run lifecycle
 1. **Start.** Insert the `runs` row (config text stored verbatim) and append `run.start`.
@@ -131,7 +134,7 @@ Validation errors, reported all at once:
 When `max_turns` runs out, the step appends `step.max_turns` and ends normally.
 
 **Edge cases:**
-- **Malformed tool arguments.** If a model returns arguments that aren't valid JSON, they are passed as `{"_invalid_json": "<text>"}`. The tool returns an error result and the run continues.
+- **Malformed tool arguments.** OpenAI-kind providers send `arguments` as a JSON-encoded string; some non-compliant servers send it as an object directly, which is accepted as-is. If `arguments` is a string that isn't valid JSON, or is valid JSON but not an object (an array, number, etc.), it is passed as `{"_invalid_json": "<text>"}`. The tool returns an error result and the run continues.
 - **Refusal.** A refusal (Anthropic `stop_reason: "refusal"`) arrives as a reply with empty text and no calls, so the step ends normally.
 
 ## 5. Script participants and functions
@@ -171,6 +174,7 @@ Every event is appended to the run's chain:
 
 ## 7. Effects and replay
 - **Effect key:** BLAKE3 over `effect kind` and the canonical request.
+- **Float determinism:** `serde_json`'s `float_roundtrip` feature is on, so a float parsed from a recorded event re-serializes to the exact same canonical form it was hashed with — without it, a small fraction of float literals round-trip to a different nearest `f64` and silently change the hash chain.
 - **What a request may contain:** only what determines the result. That means URL, body, tool name and arguments, command and stdin. It never contains run IDs, timestamps, absolute paths or API keys.
 - **Live mode:** perform the effect, then append the event with `request` and `result`.
 - **Replay mode** (`slaterun replay <run>`):
@@ -265,6 +269,7 @@ Anthropic replies carry a unique ID, so repeated model calls only trip the check
 **Warnings:**
 - **Cycles in the agent graph.** A → B when A writes a kind that B is triggered by. Each cycle is printed once, for example `researcher -> critic -> researcher`.
 - **Kinds nobody writes.** A kind that triggers an agent, or is `run.until`, but that no agent writes and `run.post` doesn't seed.
+- **A function shadows a built-in tool name.** `post`, `think`, `read_file`, `write_file` or `shell` defined under `functions:` collides with the built-in of the same name on any agent that has both.
 
 ## 13. CLI
 | Command | Effect | Exit code |
