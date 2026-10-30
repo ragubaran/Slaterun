@@ -70,7 +70,7 @@ Read design.md before starting any task.
   - `canon::canonical(v: &serde_json::Value) -> String`
   - `canon::hash_hex(parts: &[&[u8]]) -> String`, which returns 64 lowercase hex characters.
 
-- [ ] **Step 1: Initialise the repo and crate**
+- [x] **Step 1: Initialise the repo and crate**
 
 ```bash
 cd /Users/ragu/Code/Slaterun
@@ -123,7 +123,7 @@ Write `src/lib.rs`:
 pub mod canon;
 ```
 
-- [ ] **Step 2: Write the failing tests**
+- [x] **Step 2: Write the failing tests**
 
 Create `src/canon.rs` containing only:
 
@@ -160,12 +160,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 3: Run the tests to verify they fail**
+- [x] **Step 3: Run the tests to verify they fail**
 
 Run: `cargo test canon`
 Expected: compile error `cannot find function canonical`.
 
-- [ ] **Step 4: Implement**
+- [x] **Step 4: Implement**
 
 Insert above the test module in `src/canon.rs`:
 
@@ -220,12 +220,12 @@ pub fn hash_hex(parts: &[&[u8]]) -> String {
 }
 ```
 
-- [ ] **Step 5: Run the tests to verify they pass**
+- [x] **Step 5: Run the tests to verify they pass**
 
 Run: `cargo test canon`
 Expected: 3 passed.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add Cargo.toml Cargo.lock .gitignore src/ *.md
@@ -255,7 +255,7 @@ git commit -m "feat: scaffold slaterun crate with canonical JSON and hashing"
     - `run(&self, run_id: &str) -> Result<Option<(RunInfo, String)>>`, where the `String` is the config text.
     - `runs(&self) -> Result<Vec<RunInfo>>`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Add `pub mod log;` to `src/lib.rs`. Create `src/log.rs` containing only:
 
@@ -325,12 +325,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 Run: `cargo test log::`
 Expected: compile error `cannot find type Log`.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Insert above the test module in `src/log.rs`:
 
@@ -501,12 +501,12 @@ impl Log {
 }
 ```
 
-- [ ] **Step 4: Run the tests to verify they pass**
+- [x] **Step 4: Run the tests to verify they pass**
 
 Run: `cargo test log::`
 Expected: 4 passed.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/log.rs src/lib.rs
@@ -536,7 +536,7 @@ git commit -m "feat: hash-chained SQLite event log"
     - `count_upto(&self, kind: &str, idx: usize) -> usize`
     - `view(&self, kinds: &[String]) -> Vec<&Entry>`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Add `pub mod board;` to `src/lib.rs`. Create `src/board.rs` containing only:
 
@@ -588,12 +588,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 Run: `cargo test board::`
 Expected: compile error `cannot find type Kinds`.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Insert above the test module in `src/board.rs`:
 
@@ -704,12 +704,12 @@ impl Board {
 }
 ```
 
-- [ ] **Step 4: Run the tests to verify they pass**
+- [x] **Step 4: Run the tests to verify they pass**
 
 Run: `cargo test board::`
 Expected: 3 passed.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/board.rs src/lib.rs
@@ -743,7 +743,7 @@ git commit -m "feat: board entries, field validation and kind schemas"
   - `config::parse(text: &str, base_dir: &Path) -> Result<Config>`
   - `config::validate(&Config) -> Vec<String>`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Add `pub mod config;` to `src/lib.rs`. Create `src/config.rs` containing only:
 
@@ -841,12 +841,12 @@ run:
 }
 ```
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 Run: `cargo test config::`
 Expected: compile error `cannot find function parse`.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Insert above the test module in `src/config.rs`:
 
@@ -1125,12 +1125,12 @@ pub fn validate(cfg: &Config) -> Vec<String> {
 }
 ```
 
-- [ ] **Step 4: Run the tests to verify they pass**
+- [x] **Step 4: Run the tests to verify they pass**
 
 Run: `cargo test config::`
 Expected: 5 passed. If `rejects_unknown_keys` fails only on the `aprove` case because your serde version ignores `deny_unknown_fields` on internally tagged enums, switch `Toolset` to `#[serde(tag = "type")]` struct variants that each carry `#[serde(deny_unknown_fields)]` via helper structs. Keep the test.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/config.rs src/lib.rs
@@ -1151,7 +1151,7 @@ git commit -m "feat: YAML config with strict validation"
   - `check::Report { pub table: Vec<String>, pub warnings: Vec<String> }`
   - `check::check(&Config) -> Report`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Add `pub mod check;` to `src/lib.rs`. Create `src/check.rs` containing only:
 
@@ -1206,12 +1206,12 @@ run:
 }
 ```
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 Run: `cargo test check::`
 Expected: compile error `cannot find function check`.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Insert above the test module in `src/check.rs`:
 
@@ -1296,12 +1296,12 @@ fn cycle_from(start: &str, graph: &BTreeMap<String, Vec<String>>) -> Option<Vec<
 }
 ```
 
-- [ ] **Step 4: Run the tests to verify they pass**
+- [x] **Step 4: Run the tests to verify they pass**
 
 Run: `cargo test check::`
 Expected: 3 passed.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/check.rs src/lib.rs
@@ -1336,7 +1336,7 @@ git commit -m "feat: static trigger table with cycle and unwritten-kind warnings
     - `Providers::new(&Config) -> Providers`
     - `get(&self, model: &str) -> Result<(&Provider, &str)>`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Add `pub mod provider;` to `src/lib.rs`. Create `src/provider.rs` containing only:
 
@@ -1464,12 +1464,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 Run: `cargo test provider::`
 Expected: compile error `cannot find type Msg`.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Insert above the test module in `src/provider.rs`:
 
@@ -1818,12 +1818,12 @@ async fn post_json(client: &reqwest::Client, url: &str, body: &Value, headers: &
 }
 ```
 
-- [ ] **Step 4: Run the tests to verify they pass**
+- [x] **Step 4: Run the tests to verify they pass**
 
 Run: `cargo test provider::`
 Expected: 6 passed.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/provider.rs src/lib.rs
@@ -1850,7 +1850,7 @@ git commit -m "feat: OpenAI-compatible, Anthropic and script providers with opaq
     - `Effects::new(Mode)`
     - `async run<F, Fut>(&mut self, log: &Log, run_id: &str, kind: &str, agent: Option<&str>, request: Value, live: F) -> Result<(String /* key */, Value /* result */)>`, where `F: FnOnce() -> Fut` and `Fut: Future<Output = Result<Value>>`. It appends `{effect_key, request, result}` as an event of type `kind`.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Add `pub mod effects;` to `src/lib.rs`. Create `src/effects.rs` containing only:
 
@@ -1899,12 +1899,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Run the test to verify it fails**
+- [x] **Step 2: Run the test to verify it fails**
 
 Run: `cargo test effects::`
 Expected: compile error `cannot find type Effects`.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Insert above the test module in `src/effects.rs`:
 
@@ -1985,12 +1985,12 @@ impl Effects {
 }
 ```
 
-- [ ] **Step 4: Run the test to verify it passes**
+- [x] **Step 4: Run the test to verify it passes**
 
 Run: `cargo test effects::`
 Expected: 1 passed.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/effects.rs src/lib.rs
@@ -2019,7 +2019,7 @@ git commit -m "feat: effect boundary with live recording and exact replay"
     - `step(&mut self) -> Result<(), String>`
   - `loops::LoopDetector` (derives `Default`) with `observe(&mut self, agent: &str, effect_key: &str, result: &Value, threshold: u32) -> Result<(), String>`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Add `pub mod budget;` and `pub mod loops;` to `src/lib.rs`. Create `src/budget.rs` containing only:
 
@@ -2089,12 +2089,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 Run: `cargo test budget:: loops::`
 Expected: compile errors `cannot find type Budget` and `cannot find type LoopDetector`.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Insert above the test module in `src/budget.rs`:
 
@@ -2184,12 +2184,12 @@ impl LoopDetector {
 }
 ```
 
-- [ ] **Step 4: Run the tests to verify they pass**
+- [x] **Step 4: Run the tests to verify they pass**
 
 Run: `cargo test budget:: loops::`
 Expected: 5 passed.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/budget.rs src/loops.rs src/lib.rs
@@ -2210,7 +2210,7 @@ git commit -m "feat: pessimistic dollar budget and exact loop detection"
   - `script::OUTPUT_CAP: usize = 50_000`
   - `script::run_cmd(cmd: &[String], cwd: &Path, stdin: Option<String>, timeout_secs: u64) -> (String, bool)`. It never fails: a spawn error, non-zero exit or timeout comes back as `(message, true)`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Add `pub mod script;` to `src/lib.rs`. Create `src/script.rs` containing only:
 
@@ -2256,12 +2256,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 Run: `cargo test script::`
 Expected: compile error `cannot find function run_cmd`.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Insert above the test module in `src/script.rs`:
 
@@ -2318,12 +2318,12 @@ fn cap(s: &str) -> String {
 }
 ```
 
-- [ ] **Step 4: Run the tests to verify they pass**
+- [x] **Step 4: Run the tests to verify they pass**
 
 Run: `cargo test script::`
 Expected: 3 passed.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/script.rs src/lib.rs
@@ -2350,7 +2350,7 @@ git commit -m "feat: command runner with stdin, timeout and output cap"
 
 The rmcp calls below follow the crate's documented client example: `().serve(TokioChildProcess::new(cmd)?)`, `list_all_tools()` and `call_tool(CallToolRequestParam { .. })`. If the installed rmcp major renamed any of them, fix the names using docs.rs/rmcp. Keep `Mcp`'s public signatures exactly as above.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Add `pub mod mcp;` to `src/lib.rs`. Create `src/mcp.rs` containing only:
 
@@ -2395,12 +2395,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 Run: `cargo test mcp::`
 Expected: compile error `cannot find type Mcp`.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Insert above the test module in `src/mcp.rs`:
 
@@ -2470,7 +2470,7 @@ pub fn content_text(content: &Value, is_error: bool) -> (String, bool) {
 }
 ```
 
-- [ ] **Step 4: Run the tests to verify they pass**
+- [x] **Step 4: Run the tests to verify they pass**
 
 Run: `cargo test mcp::`
 Expected: 3 passed. The live test returns early unless `SLATERUN_MCP_TEST_CMD` is set. Run it once by hand:
@@ -2479,7 +2479,7 @@ Expected: 3 passed. The live test returns early unless `SLATERUN_MCP_TEST_CMD` i
 SLATERUN_MCP_TEST_CMD="npx -y @modelcontextprotocol/server-everything" cargo test mcp::tests::lists_and_calls_a_real_server_when_configured
 ```
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/mcp.rs src/lib.rs
@@ -2509,7 +2509,7 @@ git commit -m "feat: MCP stdio client with slot-stable listing"
   - `tools::post_def(writes: &[String]) -> ToolDef`
   - `tools::scoped(base: &Path, rel: &str) -> Result<PathBuf, String>`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Add `pub mod tools;` to `src/lib.rs`. Create `src/tools.rs` containing only:
 
@@ -2592,12 +2592,12 @@ run: {}
 }
 ```
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 Run: `cargo test tools::`
 Expected: compile error `cannot find type AgentTools`.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Insert above the test module in `src/tools.rs`:
 
@@ -2802,12 +2802,12 @@ async fn ask_user(name: &str, args: &Value) -> bool {
 }
 ```
 
-- [ ] **Step 4: Run the tests to verify they pass**
+- [x] **Step 4: Run the tests to verify they pass**
 
 Run: `cargo test tools::`
 Expected: 3 passed.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/tools.rs src/lib.rs
@@ -2837,7 +2837,7 @@ git commit -m "feat: built-in tools, script-backed functions and approval polici
   - `scheduler::run(cfg: &Config, config_text: &str, log: &Log, mode: Mode, replay_of: Option<&str>) -> Result<Outcome>`
   - `scheduler::replay(log: &Log, run_id: &str) -> Result<(Outcome, bool /* identical */)>`
 
-- [ ] **Step 1: Write the failing integration tests**
+- [x] **Step 1: Write the failing integration tests**
 
 Add `pub mod agent;` and `pub mod scheduler;` to `src/lib.rs`. Create `tests/scheduler.rs`:
 
@@ -2995,12 +2995,12 @@ run:
 }
 ```
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 Run: `cargo test --test scheduler`
 Expected: compile error `could not find scheduler in slaterun`.
 
-- [ ] **Step 3: Implement `src/agent.rs`**
+- [x] **Step 3: Implement `src/agent.rs`**
 
 ```rust
 use crate::board::{self, Board, Entry, schema_for};
@@ -3186,7 +3186,7 @@ pub async fn script_step(ctx: &mut Ctx<'_>, name: &str, agent: &AgentCfg, trigge
 }
 ```
 
-- [ ] **Step 4: Implement `src/scheduler.rs`**
+- [x] **Step 4: Implement `src/scheduler.rs`**
 
 ```rust
 use crate::agent::{Ctx, StepEnd, model_step, script_step};
@@ -3315,19 +3315,19 @@ async fn drive(cfg: &Config, log: &Log, run_id: &str, mode: Mode) -> Result<Stri
 }
 ```
 
-- [ ] **Step 5: Run the tests to verify they pass**
+- [x] **Step 5: Run the tests to verify they pass**
 
 Run: `cargo test --test scheduler`
 Expected: 5 passed. The script test takes about 1 s because of its timeout.
 
 If the compiler rejects a closure passed to `Effects::run` with "captured variable cannot escape FnOnce closure body", make sure the closure is `move` and only captures references or owned values. The code above already follows that pattern.
 
-- [ ] **Step 6: Run the whole suite**
+- [x] **Step 6: Run the whole suite**
 
 Run: `cargo test`
 Expected: all unit and integration tests pass.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add src/agent.rs src/scheduler.rs src/lib.rs tests/scheduler.rs
@@ -3355,7 +3355,7 @@ git commit -m "feat: board scheduler with model and script steps, budget, loops 
     - `GET /api/runs/{id}/events`
     - `GET /api/runs/{id}/stream` (SSE; each message is a JSON array of new events; polls every 200 ms)
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Add `pub mod ui;` to `src/lib.rs`. Create `src/ui.rs` containing only:
 
@@ -3402,12 +3402,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Run the tests to verify they fail**
+- [x] **Step 2: Run the tests to verify they fail**
 
 Run: `cargo test ui::`
 Expected: compile error `cannot find function app`, plus a missing `ui/index.html`.
 
-- [ ] **Step 3: Write `src/ui/index.html`**
+- [x] **Step 3: Write `src/ui/index.html`**
 
 ```html
 <!doctype html>
@@ -3502,7 +3502,7 @@ setInterval(loadRuns, 3000);
 </html>
 ```
 
-- [ ] **Step 4: Implement `src/ui.rs`**
+- [x] **Step 4: Implement `src/ui.rs`**
 
 Insert above the test module:
 
@@ -3572,12 +3572,12 @@ async fn stream(State(log): State<Shared>, Path(id): Path<String>) -> Sse<impl S
 }
 ```
 
-- [ ] **Step 5: Run the tests to verify they pass**
+- [x] **Step 5: Run the tests to verify they pass**
 
 Run: `cargo test ui::`
 Expected: 2 passed.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add src/ui.rs src/ui/index.html src/lib.rs
@@ -3611,7 +3611,7 @@ git commit -m "feat: localhost trace viewer with live SSE tail"
 
 Exit codes are as in design.md §13.
 
-- [ ] **Step 1: Write the failing end-to-end test**
+- [x] **Step 1: Write the failing end-to-end test**
 
 Create `tests/cli.rs`:
 
@@ -3674,12 +3674,12 @@ run:
 }
 ```
 
-- [ ] **Step 2: Run the test to verify it fails**
+- [x] **Step 2: Run the test to verify it fails**
 
 Run: `cargo test --test cli`
 Expected: FAIL. The placeholder binary only prints its version, so `check` output lacks `answer`.
 
-- [ ] **Step 3: Replace `src/main.rs`**
+- [x] **Step 3: Replace `src/main.rs`**
 
 ```rust
 use slaterun::effects::Mode;
@@ -3793,7 +3793,7 @@ async fn real_main(cli: Cli) -> Result<ExitCode> {
 }
 ```
 
-- [ ] **Step 4: Write `README.md`**
+- [x] **Step 4: Write `README.md`**
 
 ````markdown
 # Slaterun
@@ -3817,12 +3817,12 @@ v0 has **no sandbox**. Shell tools, functions, scripts and MCP servers run with 
 License: Apache-2.0. Slaterun™ is a trademark of the Slaterun project owner. The license covers the code, not the name or logo.
 ````
 
-- [ ] **Step 5: Run the tests to verify they pass**
+- [x] **Step 5: Run the tests to verify they pass**
 
 Run: `cargo test`
 Expected: all tests pass, including `check_run_replay_and_show_through_the_binary`.
 
-- [ ] **Step 6: Smoke-test the viewer by hand**
+- [x] **Step 6: Smoke-test the viewer by hand**
 
 ```bash
 cargo run -- --db /tmp/slaterun-smoke.db ui
@@ -3830,7 +3830,7 @@ cargo run -- --db /tmp/slaterun-smoke.db ui
 
 Open http://127.0.0.1:7878 and confirm the page loads with an empty run list. Then run `cargo test --test cli` in another terminal. The tests use their own temp databases, so also run one config against `/tmp/slaterun-smoke.db`. Confirm the run appears and its events stream into the table.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add src/main.rs tests/cli.rs README.md
