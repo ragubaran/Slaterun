@@ -720,6 +720,8 @@ git commit -m "feat: board entries, field validation and kind schemas"
 
 ### Task 4: Config
 
+> **Post-ship addendum, 2026-10-29:** the review's Recommendations hardened validation: `Trigger` moved to `#[serde(untagged, deny_unknown_fields)]` so a typo'd key in `on: {kind, min}` is rejected instead of silently ignored; model prices (`input`, `output`, `cached_input`, `cache_write`) must be non-negative; `max_tokens`, `max_turns`, `loop_threshold` and `timeout_secs` must each be at least 1 (design.md §2). New test: `rejects_negative_prices_and_zero_numeric_bounds`.
+
 **Files:**
 - Create: `src/config.rs`
 - Modify: `src/lib.rs` (add `pub mod config;`)
@@ -1141,6 +1143,8 @@ git commit -m "feat: YAML config with strict validation"
 
 ### Task 5: `check`: trigger table and warnings
 
+> **Post-ship addendum, 2026-10-29:** `check` gained a warning for a function whose name collides with a built-in tool name (`post`, `think`, `read_file`, `write_file`, `shell`), backed by the `tools::BUILTIN_TOOL_NAMES` const added in Task 11 (design.md §12). New test: `function_named_after_a_builtin_tool_is_a_warning`.
+
 **Files:**
 - Create: `src/check.rs`
 - Modify: `src/lib.rs` (add `pub mod check;`)
@@ -1311,6 +1315,8 @@ git commit -m "feat: static trigger table with cycle and unwritten-kind warnings
 ---
 
 ### Task 6: Providers
+
+> **Post-ship addendum, 2026-10-29:** `parse_openai` now accepts `arguments` as either a JSON-encoded string (the common case) or an already-decoded object (some non-compliant servers send it directly); anything else — invalid JSON, or valid JSON that isn't an object — falls back to `{"_invalid_json": "<text>"}` instead of panicking (design.md §4). New test: `openai_parse_accepts_object_arguments_and_rejects_non_object_json`.
 
 **Files:**
 - Create: `src/provider.rs`
@@ -1834,6 +1840,8 @@ git commit -m "feat: OpenAI-compatible, Anthropic and script providers with opaq
 
 ### Task 7: Effects (live and replay)
 
+> **Post-ship addendum, 2026-10-29:** turned on `serde_json`'s `float_roundtrip` Cargo feature so a float parsed from a recorded event re-serializes to the exact canonical form it was hashed with — without it, a small fraction of float literals silently diverge the hash chain on replay (design.md §7, `Cargo.toml`).
+
 **Files:**
 - Create: `src/effects.rs`
 - Modify: `src/lib.rs` (add `pub mod effects;`)
@@ -2000,6 +2008,8 @@ git commit -m "feat: effect boundary with live recording and exact replay"
 ---
 
 ### Task 8: Budget and loop detection
+
+> **Post-ship addendum, 2026-10-29:** added `reserve_allows_worst_case_exactly_at_the_limit`, a boundary test proving a reservation exactly equal to the remaining budget is allowed (the check is `>`, not `>=`); no production code changed (design.md §9).
 
 **Files:**
 - Create: `src/budget.rs`, `src/loops.rs`
@@ -2817,6 +2827,8 @@ git commit -m "feat: built-in tools, script-backed functions and approval polici
 ---
 
 ### Task 12: Agent steps, scheduler and replay
+
+> **Post-ship addendum, 2026-10-29:** added `replay_detects_divergence_when_a_recorded_result_is_tampered_with`, which tampers a stored `model.call` event's payload directly in the SQLite file and asserts `replay()` reports `identical == false`, proving divergence detection catches content drift and not only missing-key errors (design.md §3).
 
 **Files:**
 - Create: `src/agent.rs`, `src/scheduler.rs`, `tests/scheduler.rs`
