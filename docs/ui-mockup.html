@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Slaterun UI — design reference</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script src="https://cdn.tailwindcss.com"></script>
+<!--
+  Static design reference for the trace viewer. No backend, no fetches: the
+  data below is fixture data. The live page is src/ui/index.html, which this
+  mockup's markup, CSS and class names are kept in lockstep with — if you
+  change the look here, carry the same change there.
+-->
+<style>
+  :root {
+    --bg: #0b0f0e; --panel: #10140f; --fg: #d9e2dc; --muted: #6d7a73; --line: #212b25;
+    --accent: #5eead4; --ok: #34d399; --warn: #f3b94f; --bad: #f3654a; --hover: #16201a;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f6f7f5; --panel: #eef1ee; --fg: #141a17; --muted: #5c6962; --line: #d9e1dc;
+      --accent: #0d9488; --ok: #15803d; --warn: #92400e; --bad: #b91c1c; --hover: #e7ebe8;
+    }
+  }
+  * { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  body { background: var(--bg); color: var(--fg); }
+  .led { width: 7px; height: 7px; border-radius: 999px; display: inline-block; }
+  .meter-track { height: 3px; background: var(--line); border-radius: 2px; overflow: hidden; }
+  .meter-fill { height: 100%; background: var(--accent); }
+  .chip { border: 1px solid var(--line); border-radius: 3px; background: transparent; color: var(--fg); }
+  .chip.off { color: var(--muted); opacity: .55; }
+  tr:hover td { background: var(--hover); }
+  .row { border-bottom: 1px solid var(--line); }
+  .row td { padding: 4px 8px; vertical-align: top; }
+  .note { position: fixed; bottom: 10px; right: 12px; font-size: 11px; color: var(--muted); }
+</style>
+</head>
+<body class="h-screen grid grid-cols-[250px_1fr] text-[13px] leading-snug">
+<nav class="border-r flex flex-col" style="border-color: var(--line)">
+  <div class="px-3 py-3 border-b" style="border-color: var(--line)">
+    <div class="text-[13px] font-semibold tracking-tight">slaterun</div>
+    <div class="text-[11px]" style="color: var(--muted)">run log</div>
+  </div>
+  <div class="overflow-auto flex-1">
+    <button class="w-full text-left px-3 py-2 border-b flex items-center gap-2"
+            style="border-color: var(--line); background: var(--hover); border-left: 2px solid var(--accent)">
+      <span class="led flex-none" style="background: var(--ok)"></span>
+      <span class="truncate text-[11px]">192596d0d0f42b40</span>
+    </button>
+    <button class="w-full text-left px-3 py-2 border-b flex items-center gap-2" style="border-color: var(--line)">
+      <span class="led flex-none" style="background: var(--warn)"></span>
+      <span class="truncate text-[11px]">bddb82a198ea19cd</span>
+    </button>
+    <button class="w-full text-left px-3 py-2 border-b flex items-center gap-2" style="border-color: var(--line)">
+      <span class="led flex-none" style="background: var(--accent)"></span>
+      <span class="truncate text-[11px]">7a1e9c0ff3b2d511</span>
+    </button>
+    <button class="w-full text-left px-3 py-2 border-b flex items-center gap-2" style="border-color: var(--line)">
+      <span class="led flex-none" style="background: var(--bad)"></span>
+      <span class="truncate text-[11px]">4418c2a0e9d7f663 (replay)</span>
+    </button>
+  </div>
+</nav>
+<main class="overflow-auto p-4">
+  <div class="flex items-center gap-2">
+    <span class="led" style="background: var(--ok)"></span>
+    <h1 class="text-[13px] font-semibold">run 192596d0d0f42b40</h1>
+  </div>
+
+  <div class="flex gap-6 mt-3">
+    <div class="w-36">
+      <div class="flex justify-between text-[11px] mb-1" style="color: var(--muted)"><span>$0.0011</span><span>0.0011 / 5</span></div>
+      <div class="meter-track"><div class="meter-fill" style="width: 2%"></div></div>
+    </div>
+    <div class="w-36">
+      <div class="flex justify-between text-[11px] mb-1" style="color: var(--muted)"><span>steps</span><span>2 / 10</span></div>
+      <div class="meter-track"><div class="meter-fill" style="width: 20%"></div></div>
+    </div>
+  </div>
+
+  <div class="flex flex-wrap gap-1 mt-3">
+    <button class="chip text-[11px] px-2 py-0.5">run.start</button>
+    <button class="chip text-[11px] px-2 py-0.5">board.write</button>
+    <button class="chip off text-[11px] px-2 py-0.5">board.reject</button>
+    <button class="chip text-[11px] px-2 py-0.5">wake</button>
+    <button class="chip off text-[11px] px-2 py-0.5">mcp.list</button>
+    <button class="chip text-[11px] px-2 py-0.5">model.call</button>
+    <button class="chip off text-[11px] px-2 py-0.5">tool.call</button>
+    <button class="chip off text-[11px] px-2 py-0.5">script.run</button>
+    <button class="chip text-[11px] px-2 py-0.5">cost</button>
+    <button class="chip off text-[11px] px-2 py-0.5">script.error</button>
+    <button class="chip off text-[11px] px-2 py-0.5">step.max_turns</button>
+    <button class="chip off text-[11px] px-2 py-0.5">run.stop</button>
+    <button class="chip text-[11px] px-2 py-0.5">run.end</button>
+  </div>
+
+  <table class="w-full border-collapse mt-3 text-[12px]">
+    <tbody>
+      <tr class="row">
+        <td class="text-right" style="border-left: 2px solid var(--line)">#1</td>
+        <td>run.start</td><td></td><td>{}</td>
+      </tr>
+      <tr class="row">
+        <td class="text-right" style="border-left: 2px solid var(--accent)">#2</td>
+        <td>board.write</td><td></td>
+        <td>{"by":"run","data":{"text":"Is Rust fast?"},"kind":"question","n":1}</td>
+      </tr>
+      <tr class="row">
+        <td class="text-right" style="border-left: 2px solid var(--accent)">#3</td>
+        <td>wake</td><td>researcher</td><td>{"entry":1}</td>
+      </tr>
+      <tr class="row">
+        <td class="text-right" style="border-left: 2px solid var(--line)">#4</td>
+        <td>model.call</td><td>researcher</td>
+        <td class="cursor-pointer" title="click to expand, in the live page">
+          {"effect_key":"6ac6e5af4e76a7e2…","request":{"body":{"max_tokens":16000,"messages":[…]}}}…
+        </td>
+      </tr>
+      <tr class="row">
+        <td class="text-right" style="border-left: 2px solid var(--line)">#5</td>
+        <td>cost</td><td>researcher</td><td>{"total":0.0003,"usd":0.0003}</td>
+      </tr>
+      <tr class="row">
+        <td class="text-right" style="border-left: 2px solid var(--warn)">#6</td>
+        <td>board.reject</td><td>researcher</td>
+        <td>{"data":{"claim":"Rust is fast"},"why":"missing field `source`"}</td>
+      </tr>
+      <tr class="row">
+        <td class="text-right" style="border-left: 2px solid var(--ok)">#15</td>
+        <td class="font-semibold">run.end</td><td></td><td>{"error":null,"status":"done"}</td>
+      </tr>
+    </tbody>
+  </table>
+</main>
+<div class="note">static mockup — see src/ui/index.html for the live page</div>
+</body>
+</html>

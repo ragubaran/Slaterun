@@ -412,7 +412,7 @@ Rules for both:
 | Replay | exact replay | fork and continue live, breakpoints |
 | Budget | one dollar cap per run, `stop` | escrow along the work, `warn` / `downgrade` / `stop` |
 | Loop detection | exact repeats | ping-pong, quiet board, semantic check |
-| UI | one HTML file, SSE | diff view, critical path, breakpoint controls |
+| UI | one HTML file (Tailwind via CDN), SSE, status + budget meters + kind filters | diff view, critical path, breakpoint controls |
 | Tools | approvals | OS sandbox, egress proxy, trust labels |
 | Extensions | functions and scripts via external command | processors, Lua, WASM |
 | Caching | stable prompt order, `prompt_cache_key` | tool cache, single-flight, compaction |
@@ -424,7 +424,7 @@ Rules for both:
 3. Built-in tools (shell, fs, think, todo) and MCP client (stdio and streamable HTTP via `rmcp`), with approvals (ask / auto / deny).
 4. Event log (BLAKE3, single parent) and effect log in SQLite.
 5. Exact replay.
-6. `slaterun ui`: a single-file live viewer, including who woke whom.
+6. `slaterun ui`: a single-file live viewer, including who woke whom, run status, spend/step meters against budget, and per-event-kind filtering.
 7. A dollar cap per run with `stop`, and exact-repeat loop detection.
 8. Functions and scripts via external command (stdin/stdout JSON).
 

@@ -3338,6 +3338,8 @@ git commit -m "feat: board scheduler with model and script steps, budget, loops 
 
 ### Task 13: Trace viewer
 
+> **Post-ship addendum, 2026-10-30:** after v0 shipped, the viewer gained a `GET /api/runs/{id}/budget` route (TDD'd the same way as the rest of this task) and the page was restyled: a status LED/left-border accent per run status, spend/step meters against `budget.usd`/`budget.steps`, a per-kind filter chip row, and click-to-expand truncation on long JSON payloads. The page now loads Tailwind CSS and a Google font over the network (documented in design.md §14/§15); a static design reference lives at `docs/ui-mockup.html`. Steps below are the original v0 build; they were not rewritten.
+
 **Files:**
 - Create: `src/ui.rs`, `src/ui/index.html`
 - Modify: `src/lib.rs` (add `pub mod ui;`)
