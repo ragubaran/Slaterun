@@ -291,18 +291,18 @@ All commands take `--db <path>`, default `slaterun.db` in the current directory.
   - `GET /api/runs/{id}/stream` (SSE; polls the database by `seq` every 200 ms; each message is a JSON array of new events)
   - `GET /api/runs/{id}/budget` → `{usd, steps}`, the run's configured budget limits (either may be `null`), parsed from its stored config text.
 - **Rendering:**
-  - Payload text is inserted with `textContent` only, because model output is untrusted. Long payloads (over 200 characters) render truncated; clicking a payload cell toggles the full text, still via `textContent`.
-  - A status LED (and left-border accent on `wake` / `board.write` / stop-like rows) uses `run.status`: accent while `running`, green for `done`/`quiet`, amber for `budget`/`loop`, red for `error`. The `run.end` row is colored by its own `payload.status`.
-  - Two compact meters show spend vs. `budget.usd` and step count (from `wake` events) vs. `budget.steps`; a meter is omitted when its value and its limit are both absent, and a bar only appears when a limit is set.
-  - A filter chip per event kind toggles that kind's rows on and off, client-side, for both existing and newly streamed rows.
-  - `wake` rows show who woke whom.
-  - `cost` rows feed a running total.
-- **Styling:** Tailwind CSS via the Play CDN script, plus Google Fonts for JetBrains Mono; both are loaded over the network. Neither supports Subresource Integrity (the Play CDN serves an evolving JIT bundle, Google Fonts negotiates by user agent), so there is nothing to pin; both are first-party CDNs from their own vendors. Offline, the page still renders and functions (semantic HTML, `textContent` data) just without Tailwind's utility styling or the custom font, falling back to the system monospace stack.
+  - Sidebar: a searchable run list (filters client-side on run ID and status), each row with a status LED (pulsing while `running`), relative time from `started_ms`, and a `replay` tag when `replay_of` is set.
+  - Overview: four stat cards — Cost (vs. `budget.usd`), Steps (vs. `budget.steps`, from `wake` events), Duration (last event's `ts_ms` minus the first), Agents (distinct non-`run` agents seen). A card's ratio bar only appears when that budget limit is set.
+  - A filter chip per event kind, with a live count, toggles that kind's rows on and off; "All"/"None" link-buttons reset them. An event search box (`/` to focus) filters on kind, agent and payload text, client-side.
+  - The event list is an accordion: each row shows seq, elapsed time, kind, agent and a one-line payload preview; clicking it expands a syntax-highlighted JSON body with a Copy button. Payload text is built with `textContent` or `Node.append(string)` only — both produce plain text nodes, never parsed as markup — because model output is untrusted. Syntax highlighting is done by inserting colored `<span>`s around regex-matched tokens via the same DOM-only construction, never by parsing the JSON text as HTML.
+  - A light/dark theme toggle persists a per-viewer override in `localStorage`, read before first paint to avoid a flash; it defaults to `prefers-color-scheme` when no override is stored.
+  - `wake` rows show who woke whom. `cost` rows feed the running spend total.
+- **Styling:** hand-rolled CSS using `light-dark()`, `:has()` and `color-mix()` (no utility framework), plus Google Fonts for Inter (UI chrome) and JetBrains Mono (IDs, kinds, JSON). The font link is loaded over the network and negotiates by user agent, so it has nothing to pin with Subresource Integrity; it is Google's own CDN. Offline, the page still renders and functions (semantic HTML, text-node-only content) with the system font stack instead.
 
 ## 15. Security (v0 limits)
 - **No OS sandbox yet (v2).** Shell, functions, scripts and MCP servers run with the user's permissions. The README and `slaterun check` output must say so.
 - **`fs` scoping** blocks absolute paths and `..` but not symlinks that point outside the directory. The sandbox fixes this in v2.
-- **The UI** binds to localhost only and has no authentication. It does reach out to two external CDNs for styling and fonts (§14); no run or event data is sent to them.
+- **The UI** binds to localhost only and has no authentication. It does reach out to Google Fonts for its typefaces (§14); no run or event data is sent there.
 
 ## 16. Deltas after v0
 | Version | Change | Where it lands |

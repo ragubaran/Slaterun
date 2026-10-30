@@ -412,7 +412,7 @@ Rules for both:
 | Replay | exact replay | fork and continue live, breakpoints |
 | Budget | one dollar cap per run, `stop` | escrow along the work, `warn` / `downgrade` / `stop` |
 | Loop detection | exact repeats | ping-pong, quiet board, semantic check |
-| UI | one HTML file (Tailwind via CDN), SSE, status + budget meters + kind filters | diff view, critical path, breakpoint controls |
+| UI | one HTML file, SSE, searchable run list, stat cards, syntax-highlighted event accordion, kind filters, light/dark toggle | diff view, critical path, breakpoint controls |
 | Tools | approvals | OS sandbox, egress proxy, trust labels |
 | Extensions | functions and scripts via external command | processors, Lua, WASM |
 | Caching | stable prompt order, `prompt_cache_key` | tool cache, single-flight, compaction |

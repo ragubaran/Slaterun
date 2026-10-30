@@ -53,15 +53,16 @@ slaterun ui                      # http://127.0.0.1:7878
 
 ## Trace viewer
 
-`slaterun ui` serves a single-page trace viewer (a static design reference lives at [docs/ui-mockup.html](docs/ui-mockup.html)):
+`slaterun ui` serves a single-page trace viewer (a static design reference lives at [docs/ui-mockup.html](docs/ui-mockup.html), kept in lockstep with the live page):
 
-- a run list with a status LED per run (running / done / stopped / error);
-- a live event table (SSE), with long JSON payloads truncated and expandable on click;
-- meters for spend vs. `budget.usd` and step count vs. `budget.steps`;
-- a filter chip per event kind to show or hide those rows.
+- a searchable run list with a status LED per run (running / done / stopped / error);
+- stat cards for cost and steps vs. `budget.usd`/`budget.steps`, run duration and the agents involved;
+- a live (SSE) event accordion — expand a row for syntax-highlighted, copyable JSON;
+- a filter chip per event kind with live counts, plus full-text event search (`/` to focus);
+- a light/dark theme toggle that remembers your choice.
 
 ## Security (v0)
 
-v0 has **no sandbox**. Shell tools, functions, scripts and MCP servers run with your user's permissions. `ask` approvals prompt on the terminal and deny when there is no terminal. The viewer listens on 127.0.0.1 only, with no authentication; it does load Tailwind CSS and a font from their own CDNs, but sends no run or event data to them. An OS sandbox (Landlock and seccomp, or Seatbelt) arrives in v2.
+v0 has **no sandbox**. Shell tools, functions, scripts and MCP servers run with your user's permissions. `ask` approvals prompt on the terminal and deny when there is no terminal. The viewer listens on 127.0.0.1 only, with no authentication; it does load its fonts from Google Fonts, but sends no run or event data there. An OS sandbox (Landlock and seccomp, or Seatbelt) arrives in v2.
 
 License: Apache-2.0. Slaterun™ is a trademark of the Slaterun project owner. The license covers the code, not the name or logo.

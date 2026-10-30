@@ -3338,7 +3338,7 @@ git commit -m "feat: board scheduler with model and script steps, budget, loops 
 
 ### Task 13: Trace viewer
 
-> **Post-ship addendum, 2026-10-30:** after v0 shipped, the viewer gained a `GET /api/runs/{id}/budget` route (TDD'd the same way as the rest of this task) and the page was restyled: a status LED/left-border accent per run status, spend/step meters against `budget.usd`/`budget.steps`, a per-kind filter chip row, and click-to-expand truncation on long JSON payloads. The page now loads Tailwind CSS and a Google font over the network (documented in design.md §14/§15); a static design reference lives at `docs/ui-mockup.html`. Steps below are the original v0 build; they were not rewritten.
+> **Post-ship addendum, 2026-10-30:** after v0 shipped, the viewer gained a `GET /api/runs/{id}/budget` route (TDD'd the same way as the rest of this task), then two design passes. First: status LED/accent per run status, spend/step meters, a per-kind filter row, click-to-expand payloads. Second, a fuller redesign to match `docs/ui-mockup.html` (the design reference, kept in lockstep): a searchable run list, four stat cards (Cost/Steps/Duration/Agents), an accordion event list with syntax-highlighted JSON and a Copy button, live filter-chip counts with All/None, event search (`/` to focus), and a persisted light/dark theme toggle. Hand-rolled CSS (`light-dark()`, `:has()`, `color-mix()`), no utility framework; Google Fonts (Inter + JetBrains Mono) is the only network dependency (documented in design.md §14/§15). Steps below are the original v0 build; they were not rewritten.
 
 **Files:**
 - Create: `src/ui.rs`, `src/ui/index.html`
