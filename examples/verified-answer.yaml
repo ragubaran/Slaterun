@@ -1,0 +1,46 @@
+# Research answer that only a script can approve.
+# Model agents research and draft; `verify` (plain code) decides when the run is done.
+#   export ANTHROPIC_API_KEY=...
+#   slaterun check examples/verified-answer.yaml
+#   slaterun run examples/verified-answer.yaml
+
+models:                                    # USD per 1M tokens; keep these in line with your provider's prices
+  anthropic/claude-sonnet-5-5: { input: 2.00, output: 10.00, cached_input: 0.20 }
+
+board:
+  question: { text: string }
+  finding:  { claim: string, source: string }
+  draft:    { text: string, sources: array }
+  feedback: { why: string }
+  approved: { text: string, sources: array }
+
+agents:
+  researcher:
+    model: anthropic/claude-sonnet-5-5
+    instruction: Find evidence for the question. Post one finding per source, with its URL.
+    on: question
+    reads: [question]
+    writes: [finding]
+    # add a search tool here, e.g. an MCP toolset
+  writer:
+    model: anthropic/claude-sonnet-5-5
+    instruction: Answer the question from the findings. List every URL you used in `sources`.
+    on: { kind: finding, min: 3 }
+    reads: [question, finding]
+    writes: [draft]
+  reviser:
+    model: anthropic/claude-sonnet-5-5
+    instruction: Rewrite the latest draft so it passes the feedback.
+    on: feedback
+    reads: [question, finding, draft, feedback]
+    writes: [draft]
+  verify:                                  # the outer workflow: plain code decides "done"
+    run: [python3, checks/verify.py]
+    on: draft
+    reads: [draft]
+    writes: [approved, feedback]
+
+run:
+  post: { question: { text: "Which open-source agent runtimes ship a local trace UI?" } }
+  until: approved
+  budget: { usd: 1.00, steps: 30 }         # also bounds the reviser -> verify cycle that `check` reports

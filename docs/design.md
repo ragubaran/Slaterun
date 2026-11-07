@@ -270,6 +270,7 @@ Anthropic replies carry a unique ID, so repeated model calls only trip the check
 - **Cycles in the agent graph.** A → B when A writes a kind that B is triggered by. Each cycle is printed once, for example `researcher -> critic -> researcher`.
 - **Kinds nobody writes.** A kind that triggers an agent, or is `run.until`, but that no agent writes and `run.post` doesn't seed.
 - **A function shadows a built-in tool name.** `post`, `think`, `read_file`, `write_file` or `shell` defined under `functions:` collides with the built-in of the same name on any agent that has both.
+- **A model agent can end the run.** A model agent whose `writes` includes the `run.until` kind can declare the run `done` without any check. The warning suggests letting a script participant write that kind instead, as in `examples/verified-answer.yaml`.
 
 ## 13. CLI
 | Command | Effect | Exit code |

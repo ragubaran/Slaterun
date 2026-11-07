@@ -45,11 +45,14 @@ Full write-up, module dependencies and runtime model: [docs/architecture.md](doc
 
 ```sh
 cargo install --path .
-slaterun check agent.yaml        # trigger table and warnings
-slaterun run agent.yaml          # live run, recorded to slaterun.db
+export ANTHROPIC_API_KEY=...
+slaterun check examples/verified-answer.yaml   # trigger table and warnings
+slaterun run examples/verified-answer.yaml     # live run, recorded to slaterun.db
 slaterun replay <run-id>         # exact replay with zero outside calls
 slaterun ui                      # http://127.0.0.1:7878
 ```
+
+[`examples/verified-answer.yaml`](examples/verified-answer.yaml) has model agents research and draft an answer, while a script participant ([`checks/verify.py`](examples/checks/verify.py)) decides when the run is done. `slaterun check` warns when a model agent can end a run by writing the `until` kind itself.
 
 ## Trace viewer
 

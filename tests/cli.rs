@@ -54,3 +54,20 @@ run:
     let bad = Command::new(bin).arg("check").arg(dir.path().join("missing.yaml")).output().unwrap();
     assert!(!bad.status.success());
 }
+
+#[test]
+fn shipped_examples_pass_check_and_end_on_a_script_verdict() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let mut checked = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "yaml") {
+            let out = Command::new(env!("CARGO_BIN_EXE_slaterun")).arg("check").arg(&path).output().unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success(), "{}: {}", path.display(), String::from_utf8_lossy(&out.stderr));
+            assert!(!stdout.contains("can end the run"), "{}: {stdout}", path.display());
+            checked += 1;
+        }
+    }
+    assert!(checked > 0, "no examples in {}", dir.display());
+}

@@ -29,6 +29,13 @@ pub fn check(cfg: &Config) -> Report {
             report.warnings.push(format!("kind `{kind}` is needed but nothing writes it"));
         }
     }
+    if let Some(until) = &cfg.run.until {
+        for (name, _) in cfg.agents.iter().filter(|(_, a)| a.model.is_some() && a.writes.contains(until)) {
+            report.warnings.push(format!(
+                "model agent `{name}` can end the run by writing `{until}`; let a script participant write it to verify completion"
+            ));
+        }
+    }
     let graph: BTreeMap<String, Vec<String>> = cfg
         .agents
         .iter()
@@ -112,7 +119,7 @@ run:
         assert_eq!(cycles.len(), 1, "{:?}", r.warnings);
         assert!(cycles[0].contains("critic -> researcher -> critic"), "{}", cycles[0]);
         assert!(r.warnings.contains(&"kind `orphan` is needed but nothing writes it".to_string()));
-        assert!(!r.warnings.iter().any(|w| w.contains("`answer`")));
+        assert!(!r.warnings.contains(&"kind `answer` is needed but nothing writes it".to_string()));
     }
 
     #[test]
@@ -129,6 +136,19 @@ run:
         let yaml = "board: {a: {}}\nagents:\n  echo: { model: ollama/m, on: a, writes: [a] }\nrun: {}\n";
         let r = check(&parse(yaml, Path::new(".")).unwrap());
         assert!(r.warnings.iter().any(|w| w.contains("echo -> echo")), "{:?}", r.warnings);
+    }
+
+    #[test]
+    fn model_agent_that_writes_the_until_kind_is_a_warning() {
+        let yaml = "board: {q: {}, done: {}}\nagents:\n  writer: { model: ollama/m, on: q, writes: [done] }\n  verify: { run: [./v], on: q, writes: [done] }\nrun: { until: done }\n";
+        let r = check(&parse(yaml, Path::new(".")).unwrap());
+        let gate: Vec<&str> = r.warnings.iter().map(String::as_str).filter(|w| w.contains("can end the run")).collect();
+        assert_eq!(
+            gate,
+            ["model agent `writer` can end the run by writing `done`; let a script participant write it to verify completion"],
+            "{:?}",
+            r.warnings
+        );
     }
 
     #[test]
