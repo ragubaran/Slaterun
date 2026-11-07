@@ -81,7 +81,7 @@ run:
 How a run works:
 1. `run.post` writes the first entry.
 2. The scheduler finds agents whose `on` trigger matches a new entry and whose budget allows a step. The scheduler is plain code, not an LLM, so it is cheap and replays identically. Order is priority, then agent name.
-3. An agent sees only the kinds in `reads`, not the whole board. This keeps prompts small as the board grows. Projections are append-only; past a size limit, older entries are replaced once by a summary entry (see Caching).
+3. An agent sees only the kinds in `reads`, not the whole board. This keeps prompts small as the board grows. Projections are append-only; past a size limit, older entries collapse into a one-line index, and the agent can still fetch any of them with a tool call (see Caching).
 4. Output must validate against a kind in `writes`. Invalid output is rejected and recorded as an event.
 5. The run ends when an `until` entry appears, the budget runs out, or the board goes quiet (no trigger matches).
 
@@ -204,7 +204,8 @@ Repeated requests are handled at four layers. Each needs its own rule, because a
 
 **Prompt layout for provider caches.** Order: tool definitions, then system prompt, then board-kind schemas, then board entries in append order, then the triggering entry.
 - Never reorder or rewrite earlier entries. No timestamps or run IDs in the system prompt.
-- Projections are append-only. When one passes its size limit, a summary entry replaces the older entries once (compaction). The cached prefix then breaks once per compaction, instead of on every step as a sliding "latest N" window would cause.
+- Projections are append-only. When one passes its size limit, the oldest entries collapse, in whole blocks, into a one-line index (compaction). Pinned kinds never collapse, and a `read_entry` tool returns any collapsed entry in full. The cached prefix then breaks once per block, instead of on every step as a sliding "latest N" window would cause.
+- Compaction offloads; it does not summarize. A summary written by a model costs an extra call, differs on every run, and drops details a later step may need. Design: [proposal-feature.md](proposal-feature.md) F2.
 - Anthropic: one explicit `cache_control` breakpoint at the end of the static part, plus automatic caching for the growing tail. Use the 5-minute TTL by default, since agent steps usually start well under 5 minutes apart. Use 1-hour only for agents that wake rarely.
 - OpenAI and Fireworks cache automatically. Send `prompt_cache_key` = agent name, so related requests reach the same replica. It contains no run ID, which keeps replays byte-identical and lets runs share caches.
 
@@ -415,7 +416,7 @@ Rules for both:
 | UI | one HTML file, SSE, searchable run list, stat cards, syntax-highlighted event accordion, kind filters, light/dark toggle | diff view, critical path, breakpoint controls |
 | Tools | approvals | OS sandbox, egress proxy, trust labels |
 | Extensions | functions and scripts via external command | processors, Lua, WASM |
-| Caching | stable prompt order, `prompt_cache_key` | tool cache, single-flight, compaction |
+| Caching | stable prompt order, `prompt_cache_key` | tool cache, single-flight, compaction by offloading |
 
 ## Scope
 **v0, easy mode (first milestone)**
@@ -431,19 +432,21 @@ Rules for both:
 Exit test: the v0 cases in [usecase.md](usecase.md) run end to end, and a single-agent baseline comparison is measured.
 
 **v1**
-1. Parallel scheduler with staggered wakes.
-2. Escrow budgets with `warn` / `stop`.
-3. Fork from event N.
-4. Ping-pong and quiet-board detection.
-5. Provider presets with cache-aware pricing, `prompt_cache_key`, and `json_schema` output for board kinds.
-6. Cache-friendly prompt layout with compaction.
-7. Tool result cache with single-flight.
-8. Multi-parent events, message-level dedup and zstd.
-9. Processors, with built-in `redact_pii` and `json_validate`.
+1. `interrupted` status on Ctrl-C and `slaterun resume`: continue a stopped or crashed run from its recorded effects ([proposal-feature.md](proposal-feature.md) F3).
+2. `slaterun audit`: report repeated work, unresolved failures and unverified completion from a run's log (F4).
+3. Parallel scheduler with staggered wakes.
+4. Escrow budgets with `warn` / `stop`.
+5. Fork from event N, generalizing resume to any event.
+6. Ping-pong and quiet-board detection.
+7. Provider presets with cache-aware pricing, `prompt_cache_key`, and `json_schema` output for board kinds.
+8. Cache-friendly prompt layout with compaction by offloading (collapsed index plus `read_entry`, no summaries; F2).
+9. Tool result cache with single-flight.
+10. Multi-parent events, message-level dedup and zstd.
+11. Processors, with built-in `redact_pii` and `json_validate`.
 
 **v2:** breakpoints with edit-and-continue, run diff, `slaterun test`, fork with tool results served from the log (`--tools recorded`) for model-upgrade tests, trust labels, egress proxy, OS sandbox, budget `downgrade`, OTel export, critical path.
 
-**Later:** Lua and WASM script runtimes, training-data export (SFT JSONL, DPO pairs from forks, Eval Protocol rows), logprob recording, contract-net bidding scheduler, semantic loop detection, Lua or CEL predicates, TUI, `oci://` sharing, RAG, Gemini and Bedrock, "ask this trace" with a local model, Windows-native sandbox, multi-node with hybrid logical clocks.
+**Later:** harness participants such as Claude Code (F6, after a spike), a fresh wake on context pressure once a real run needs it (F5), Lua and WASM script runtimes, training-data export (SFT JSONL, DPO pairs from forks, Eval Protocol rows), logprob recording, contract-net bidding scheduler, semantic loop detection, Lua or CEL predicates, TUI, `oci://` sharing, RAG, Gemini and Bedrock, "ask this trace" with a local model, Windows-native sandbox, multi-node with hybrid logical clocks.
 
 ## Non-goals
 - Chains and graph editors: no `next:` edges, no DAG files.

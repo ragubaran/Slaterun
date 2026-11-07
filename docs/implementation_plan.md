@@ -1,6 +1,6 @@
 # Slaterun v0 Implementation Plan
 
-_Status: shipped, 2026-10-29. All 14 tasks implemented, final-review fixes and the review's Recommendations applied, 53 tests passing, merged to `main`. This file is kept as the historical build record; it is not re-executed._
+_Status: shipped, 2026-10-29. All 14 tasks implemented, final-review fixes and the review's Recommendations applied, 53 tests passing at ship (56 as of 2026-11-07), merged to `main`. This file is kept as the historical build record; it is not re-executed. Post-ship changes are recorded as addenda on the task they touch. Upcoming work, including [proposal-feature.md](proposal-feature.md), is tracked under [After v0](#after-v0)._
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -13,7 +13,7 @@ _Status: shipped, 2026-10-29. All 14 tasks implemented, final-review fixes and t
 - **Flow:** the scheduler runs one wake at a time, so v0 is deterministic. The flow is: board scan → wake queue → model or script step → end checks.
 
 **Tech Stack:**
-- Rust (edition 2024, MSRV 1.85) on tokio
+- Rust (edition 2024, MSRV 1.89) on tokio. The plan first said 1.85; `30028ae` corrected it because the locked `rusqlite` needs 1.89. Task 1's code below keeps the original value.
 - `serde`, `serde_json`, `serde_yaml_ng` for config and JSON
 - `rusqlite` (bundled) for storage, `blake3` for hashing
 - `reqwest` (rustls) for HTTP, `rmcp` for MCP
@@ -28,7 +28,7 @@ _Status: shipped, 2026-10-29. All 14 tasks implemented, final-review fixes and t
 Read design.md before starting any task.
 
 ## Global Constraints
-- **Crate:** a single crate `slaterun` (lib and bin). Rust edition 2024, `rust-version = "1.85"`, `license = "Apache-2.0"`.
+- **Crate:** a single crate `slaterun` (lib and bin). Rust edition 2024, `rust-version = "1.89"` (originally 1.85, see Tech Stack), `license = "Apache-2.0"`.
 - **Licenses:** no GPL or LGPL dependencies.
 - **No Docker** anywhere.
 - **Platforms:** Unix only in v0 (Linux and macOS; Windows via WSL2). The shell is `sh -c`.
@@ -1144,6 +1144,8 @@ git commit -m "feat: YAML config with strict validation"
 ### Task 5: `check`: trigger table and warnings
 
 > **Post-ship addendum, 2026-10-29:** `check` gained a warning for a function whose name collides with a built-in tool name (`post`, `think`, `read_file`, `write_file`, `shell`), backed by the `tools::BUILTIN_TOOL_NAMES` const added in Task 11 (design.md §12). New test: `function_named_after_a_builtin_tool_is_a_warning`.
+
+> **Post-ship addendum, 2026-11-07 ([proposal-feature.md](proposal-feature.md) F1):** `check` warns for each model agent whose `writes` includes the `run.until` kind, because that agent can end the run without any check: ``model agent `writer` can end the run by writing `answer`; let a script participant write it to verify completion``. It fires even when a script participant also writes the kind (design.md §12). New test: `model_agent_that_writes_the_until_kind_is_a_warning`. `finds_each_cycle_once_and_unwritten_kinds` now asserts the absence of the specific unwritten-kind warning for `answer`, since the new warning also names `answer`.
 
 **Files:**
 - Create: `src/check.rs`
@@ -3600,6 +3602,8 @@ git commit -m "feat: localhost trace viewer with live SSE tail"
 
 ### Task 14: CLI, end-to-end test and README
 
+> **Post-ship addendum, 2026-11-07 ([proposal-feature.md](proposal-feature.md) F1):** the repo now ships `examples/verified-answer.yaml` with `examples/checks/verify.py`. Model agents research and draft; a script participant writes the `until` kind (`approved`) only when the draft cites two http(s) sources. The README quick start runs this example instead of a missing `agent.yaml`. New test in `tests/cli.rs`: `shipped_examples_pass_check_and_end_on_a_script_verdict` runs `slaterun check` on every `examples/*.yaml` and fails on the new model-can-end-the-run warning. The example was also run end to end offline with the fake provider swapped in (status `done`); a live Anthropic run is still open. Steps below are the original v0 build.
+
 **Files:**
 - Modify: `src/main.rs` (full replacement)
 - Create: `tests/cli.rs`, `README.md`
@@ -3852,24 +3856,32 @@ git commit -m "feat: slaterun CLI (check, run, replay, runs, show, ui) with end-
 ---
 
 ## After v0
-Each item below gets its own plan once v0 ships and the single-agent baseline in [performance.md](performance.md) has been measured. Order follows the v1 scope in product.md:
+Each item below gets its own plan once v0 ships and the single-agent baseline in [performance.md](performance.md) has been measured. Order follows the v1 scope in product.md. Items tagged F1 to F6 come from [proposal-feature.md](proposal-feature.md) (2026-11-06), which holds their design. Status as of 2026-11-07: `[x]` done, `[ ]` not started.
 
+- **Before the first release:**
+  - [x] F1: verified-completion `check` warning and `examples/verified-answer.yaml` (2026-11-07; see the Task 5 and Task 14 addenda)
 - **v1 plan, "parallel and cache":**
-  - writer task and channel
-  - parallel scheduler with staggered wakes
-  - escrow budgets
-  - fork from event N
-  - ping-pong and quiet-board detection
-  - provider cache-aware pricing presets
-  - compaction
-  - tool cache and single-flight
-  - multi-parent events, dedup and zstd
-  - processors
+  - [ ] F3: `interrupted` status on Ctrl-C and `slaterun resume`. Resume is fork at the last event, so it is the first slice of fork; build it ahead of the parallel scheduler.
+  - [ ] F4: `slaterun audit` (repeated work, unresolved failures, unverified completion), right after F3
+  - [ ] writer task and channel
+  - [ ] parallel scheduler with staggered wakes
+  - [ ] escrow budgets
+  - [ ] fork from event N, generalizing F3's resume to any event
+  - [ ] ping-pong and quiet-board detection
+  - [ ] provider cache-aware pricing presets
+  - [ ] F2: compaction by offloading (collapsed index plus `read_entry`, no summaries). Design and doc changes done 2026-11-07; code not started.
+  - [ ] tool cache and single-flight
+  - [ ] multi-parent events, dedup and zstd
+  - [ ] processors
 - **v2 plan, "debug and trust":**
-  - breakpoints
-  - run diff
-  - `slaterun test` and `--tools recorded`
-  - trust labels
-  - OS sandbox and egress proxy
-  - OTel export
-  - critical path
+  - [ ] breakpoints
+  - [ ] run diff
+  - [ ] `slaterun test` and `--tools recorded`, including an assertion that a run audits clean (F4)
+  - [ ] trust labels
+  - [ ] OS sandbox and egress proxy
+  - [ ] OTel export
+  - [ ] critical path
+- **When a real run hits the context window:**
+  - [ ] F5: fresh wake on context pressure (typed `progress` entry, then a new wake)
+- **Later, after a spike:**
+  - [ ] F6: harness (Claude Code first) as a board participant
