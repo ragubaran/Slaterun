@@ -103,9 +103,11 @@ Validation errors, reported all at once:
    - Otherwise, go back to 4.
 9. **Finish.** On any end, append `run.end {status, error}` and set `runs.status`. An `Err` (network failure after retries, replay divergence) ends the run with `error` and the message.
 
+**Interrupt.** Ctrl-C (SIGINT) at any point appends `run.stop {reason: "interrupted"}` and ends the run with `interrupted`. The step in flight is dropped, and its child process is killed with it. The signal handler is installed before the run starts, so there is no window where SIGINT kills the process unrecorded. A process killed outright (SIGKILL, power loss) still leaves its run `running`; `slaterun resume` handles both.
+
 **Statuses:**
 - Success: `done`, `quiet`.
-- Stopped: `budget`, `loop`.
+- Stopped: `budget`, `loop`, `interrupted`.
 - Failed: `error`.
 
 ## 4. Model step
@@ -183,6 +185,15 @@ Every event is appended to the run's chain:
   3. Run the same scheduler. Each effect pops the next recorded result for its key instead of acting.
   4. A missing result is an `Err` whose message starts with `replay diverged`.
 - **Result:** the replay run is new (`replay_of` set). The replay is **identical** when its head ID equals the original's.
+- **Resume mode** (`slaterun resume <run> <file>`): continues a stopped or crashed run in a new run (`resumed_from` set).
+  1. Build the same queues as replay, from the original run's events.
+  2. Run the scheduler with the config from `<file>`. Each effect pops its recorded result, exactly as in replay, until every recorded result has been served. From then on, effects run live.
+  3. A missing result before that point is a `replay diverged` error, so a changed config never mixes silently with recorded data. Raising `budget` or `loop_threshold` is fine because neither changes a request.
+  4. `mcp.list` always runs live, because the live part needs the MCP servers running. Its result must equal the recorded one, or the run fails with "MCP server changed since the original run".
+  5. Spend is rebuilt from the replayed cost settlements, so the budget covers the whole task across resumes.
+  - The config file is required: live effects resolve relative paths against its directory, which the stored config text does not record.
+  - Lineage is a `runs` column, not an event, so a resumed run replays as identical like any other.
+  - **Known risk:** an effect that ran but was not recorded before a crash (for example a `shell` command) runs again on resume.
 - **What replay guarantees:**
   - It makes no network calls.
   - It runs no tools or scripts and starts no MCP servers.
@@ -278,7 +289,8 @@ Anthropic replies carry a unique ID, so repeated model calls only trip the check
 | `slaterun check <file>` | validate and print the trigger table and warnings | 0, or 1 on config errors |
 | `slaterun run <file>` | live run; prints `run <id>: <status>` | 0 for `done`/`quiet`, 1 otherwise |
 | `slaterun replay <run>` | replay; prints `identical` or `diverged` with both heads | 0 if identical, 1 otherwise |
-| `slaterun runs` | list runs | 0 |
+| `slaterun resume <run> <file>` | continue a stopped or crashed run (§7); prints `run <id>: <status> (resumed from <run>)` | 0 for `done`/`quiet`, 1 otherwise |
+| `slaterun runs` | list runs, marking `replay of` and `resumed from` | 0 |
 | `slaterun show <run>` | print events, one line each | 0 |
 | `slaterun ui [--port 7878]` | serve the viewer on `127.0.0.1` | – |
 
@@ -292,7 +304,7 @@ All commands take `--db <path>`, default `slaterun.db` in the current directory.
   - `GET /api/runs/{id}/stream` (SSE; polls the database by `seq` every 200 ms; each message is a JSON array of new events)
   - `GET /api/runs/{id}/budget` → `{usd, steps}`, the run's configured budget limits (either may be `null`), parsed from its stored config text.
 - **Rendering:**
-  - Sidebar: a searchable run list (filters client-side on run ID and status), each row with a status LED (pulsing while `running`), relative time from `started_ms`, and a `replay` tag when `replay_of` is set.
+  - Sidebar: a searchable run list (filters client-side on run ID and status), each row with a status LED (pulsing while `running`; `interrupted` shares the stopped color), relative time from `started_ms`, and a `replay` tag when `replay_of` is set or a `resume` tag when `resumed_from` is set.
   - Overview: four stat cards — Cost (vs. `budget.usd`), Steps (vs. `budget.steps`, from `wake` events), Duration (last event's `ts_ms` minus the first), Agents (distinct non-`run` agents seen). A card's ratio bar only appears when that budget limit is set.
   - A filter chip per event kind, with a live count, toggles that kind's rows on and off; "All"/"None" link-buttons reset them. An event search box (`/` to focus) filters on kind, agent and payload text, client-side.
   - The event list is an accordion: each row shows seq, elapsed time, kind, agent and a one-line payload preview; clicking it expands a syntax-highlighted JSON body with a Copy button. Payload text is built with `textContent` or `Node.append(string)` only — both produce plain text nodes, never parsed as markup — because model output is untrusted. Syntax highlighting is done by inserting colored `<span>`s around regex-matched tokens via the same DOM-only construction, never by parsing the JSON text as HTML.

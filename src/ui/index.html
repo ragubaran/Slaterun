@@ -359,7 +359,7 @@ const KIND_COLOR = {
 function statusColor(status) {
   if (status === "running") return "var(--accent)";
   if (status === "done" || status === "quiet") return "var(--ok)";
-  if (status === "budget" || status === "loop") return "var(--warn)";
+  if (status === "budget" || status === "loop" || status === "interrupted") return "var(--warn)";
   if (status === "error") return "var(--bad)";
   return "var(--muted)";
 }
@@ -397,6 +397,7 @@ function renderRuns() {
     const meta = el("span", "run-meta");
     meta.append(el("span", "", r.status), el("span", "", "·"), el("span", "", relTime(r.started_ms)));
     if (r.replay_of) meta.append(el("span", "tag", "replay"));
+    if (r.resumed_from) meta.append(el("span", "tag", "resume"));
     b.append(led, el("span", "run-id", r.run_id), meta);
     b.onclick = () => select(r);
     li.append(b);
@@ -539,7 +540,7 @@ function renderHeader() {
   badge.style.setProperty("--c", c);
   badge.querySelector(".led").style.setProperty("--c", c);
   badge.querySelector(".led").classList.toggle("live", !!current && current.status === "running");
-  badge.lastElementChild.textContent = current ? current.status + (current.replay_of ? " · replay" : "") : "";
+  badge.lastElementChild.textContent = current ? current.status + (current.replay_of ? " · replay" : current.resumed_from ? " · resume" : "") : "";
 }
 
 // ---------- Live data ----------

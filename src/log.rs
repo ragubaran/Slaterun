@@ -25,6 +25,7 @@ pub struct RunInfo {
     pub replay_of: Option<String>,
     pub status: String,
     pub head: Option<String>,
+    pub resumed_from: Option<String>,
 }
 
 pub struct Log {
@@ -70,23 +71,43 @@ pub fn event_id(parent: Option<&str>, kind: &str, agent: Option<&str>, payload: 
 }
 
 fn run_info(r: &rusqlite::Row) -> rusqlite::Result<RunInfo> {
-    Ok(RunInfo { run_id: r.get(0)?, started_ms: r.get(1)?, replay_of: r.get(2)?, status: r.get(3)?, head: r.get(4)? })
+    Ok(RunInfo {
+        run_id: r.get(0)?,
+        started_ms: r.get(1)?,
+        replay_of: r.get(2)?,
+        status: r.get(3)?,
+        head: r.get(4)?,
+        resumed_from: r.get(5)?,
+    })
 }
 
 impl Log {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path).with_context(|| format!("open {}", path.display()))?;
         conn.execute_batch(SCHEMA).context("create schema")?;
+        // Added after v0; databases created by v0 lack it.
+        if conn.prepare("SELECT resumed_from FROM runs LIMIT 0").is_err() {
+            conn.execute("ALTER TABLE runs ADD COLUMN resumed_from TEXT", []).context("add runs.resumed_from")?;
+        }
         Ok(Self { conn })
     }
 
     pub fn start_run(&self, config_text: &str, replay_of: Option<&str>) -> Result<String> {
+        self.insert_run(config_text, replay_of, None)
+    }
+
+    /// A new run that continues `from` (see `scheduler::resume`).
+    pub fn start_resumed_run(&self, config_text: &str, from: &str) -> Result<String> {
+        self.insert_run(config_text, None, Some(from))
+    }
+
+    fn insert_run(&self, config_text: &str, replay_of: Option<&str>, resumed_from: Option<&str>) -> Result<String> {
         let started = now_ms();
         let nonce = format!("{started}:{}:{}", std::process::id(), RUN_COUNTER.fetch_add(1, Ordering::Relaxed));
         let run_id = hash_hex(&[config_text.as_bytes(), nonce.as_bytes()])[..16].to_string();
         self.conn.execute(
-            "INSERT INTO runs (run_id, started_ms, config, replay_of) VALUES (?1, ?2, ?3, ?4)",
-            params![run_id, started, config_text, replay_of],
+            "INSERT INTO runs (run_id, started_ms, config, replay_of, resumed_from) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![run_id, started, config_text, replay_of, resumed_from],
         )?;
         Ok(run_id)
     }
@@ -145,9 +166,9 @@ impl Log {
         let found = self
             .conn
             .query_row(
-                "SELECT run_id, started_ms, replay_of, status, head, config FROM runs WHERE run_id = ?1",
+                "SELECT run_id, started_ms, replay_of, status, head, resumed_from, config FROM runs WHERE run_id = ?1",
                 [run_id],
-                |r| Ok((run_info(r)?, r.get::<_, String>(5)?)),
+                |r| Ok((run_info(r)?, r.get::<_, String>(6)?)),
             )
             .optional()?;
         Ok(found)
@@ -156,7 +177,7 @@ impl Log {
     pub fn runs(&self) -> Result<Vec<RunInfo>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT run_id, started_ms, replay_of, status, head FROM runs ORDER BY started_ms DESC, run_id")?;
+            .prepare("SELECT run_id, started_ms, replay_of, status, head, resumed_from FROM runs ORDER BY started_ms DESC, run_id")?;
         let rows = stmt.query_map([], run_info)?;
         let runs = rows.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(runs)
@@ -211,6 +232,25 @@ mod tests {
     fn payload_and_agent_change_the_id() {
         assert_ne!(event_id(None, "k", None, &json!({"a": 1})), event_id(None, "k", None, &json!({"a": 2})));
         assert_ne!(event_id(None, "k", Some("x"), &json!({})), event_id(None, "k", Some("y"), &json!({})));
+    }
+
+    #[test]
+    fn resumed_runs_record_where_they_came_from() {
+        let (_dir, log) = temp_log();
+        let r1 = log.start_run("cfg", None).unwrap();
+        let r2 = log.start_resumed_run("cfg", &r1).unwrap();
+        let (info, _) = log.run(&r2).unwrap().unwrap();
+        assert_eq!((info.resumed_from.as_deref(), info.replay_of), (Some(r1.as_str()), None));
+    }
+
+    #[test]
+    fn opening_a_v0_database_adds_the_resumed_from_column() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        Connection::open(&path).unwrap().execute_batch(SCHEMA).unwrap();
+        let log = Log::open(&path).unwrap();
+        let r = log.start_resumed_run("cfg", "older").unwrap();
+        assert_eq!(log.run(&r).unwrap().unwrap().0.resumed_from.as_deref(), Some("older"));
     }
 
     #[test]

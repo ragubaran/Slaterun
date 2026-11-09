@@ -90,7 +90,8 @@ CREATE TABLE runs (
   config     TEXT NOT NULL,         -- YAML exactly as loaded
   replay_of  TEXT,
   status     TEXT NOT NULL DEFAULT 'running',
-  head       TEXT                   -- id of the last event
+  head       TEXT,                  -- id of the last event
+  resumed_from TEXT                 -- added after v0; Log::open adds it to older databases
 );
 CREATE TABLE events (
   run_id  TEXT NOT NULL,
@@ -115,6 +116,8 @@ v0 stores each `model.call` request in full, so storage grows quadratically with
 4. Compare the new head with the original head.
 
 The replay goes through the same code path as a live run. The only difference is the branch inside `Effects::run`, which is why replay doubles as the test harness.
+
+`scheduler::resume(log, run_id, cfg, text)` is the same path with `Mode::Resume(recorded)`: recorded results are served until all are used, then effects go live (design.md §7). The new run gets `resumed_from = run_id`.
 
 ## 7. Process and trust boundaries
 | Boundary | What crosses it | v0 control |

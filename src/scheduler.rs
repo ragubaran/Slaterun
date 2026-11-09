@@ -24,7 +24,29 @@ pub struct Outcome {
 /// Runs a config to completion. Errors inside the run end it with status `error`.
 pub async fn run(cfg: &Config, config_text: &str, log: &Log, mode: Mode, replay_of: Option<&str>) -> Result<Outcome> {
     let run_id = log.start_run(config_text, replay_of)?;
-    let (status, error) = match drive(cfg, log, &run_id, mode).await {
+    finish(cfg, log, run_id, mode).await
+}
+
+/// Continues a stopped or crashed run in a new run: serves the original's recorded effects in
+/// order, then goes live. `cfg` must make the same requests up to that point (a higher budget is
+/// fine); otherwise the new run ends with a `replay diverged` error.
+pub async fn resume(log: &Log, run_id: &str, cfg: &Config, config_text: &str) -> Result<Outcome> {
+    log.run(run_id)?.ok_or_else(|| anyhow!("no run `{run_id}`"))?;
+    let recorded = Recorded::from_events(&log.events(run_id, 0)?);
+    let new_id = log.start_resumed_run(config_text, run_id)?;
+    finish(cfg, log, new_id, Mode::Resume(recorded)).await
+}
+
+async fn finish(cfg: &Config, log: &Log, run_id: String, mode: Mode) -> Result<Outcome> {
+    // `ctrl_c` installs its handler on first poll, so it must be polled before `drive` starts.
+    let ended = tokio::select! {
+        biased;
+        _ = tokio::signal::ctrl_c() => {
+            log.append(&run_id, "run.stop", None, json!({"reason": "interrupted"})).map(|_| "interrupted".to_string())
+        }
+        ended = drive(cfg, log, &run_id, mode) => ended,
+    };
+    let (status, error) = match ended {
         Ok(status) => (status, None),
         Err(e) => ("error".to_string(), Some(format!("{e:#}"))),
     };

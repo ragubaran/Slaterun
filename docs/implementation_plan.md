@@ -2830,6 +2830,8 @@ git commit -m "feat: built-in tools, script-backed functions and approval polici
 
 ### Task 12: Agent steps, scheduler and replay
 
+> **Post-ship addendum, 2026-11-09 ([proposal-feature.md](proposal-feature.md) F3):** `scheduler::run` now races `drive` against Ctrl-C (`biased`, signal first, so the handler exists before the first step) and ends the run `interrupted`. `scheduler::resume` starts a run with `resumed_from` set and `Mode::Resume(recorded)`: `Effects::run` serves recorded results until all are used, then goes live; `mcp.list` always runs live and must match its record. `Log::open` adds the `runs.resumed_from` column to v0 databases. New CLI command `slaterun resume <run> <file>`; the viewer tags resumed runs and colors `interrupted` as stopped (design.md §3, §7, §13, §14). New tests: three in `effects.rs`, two in `log.rs`, two in `tests/scheduler.rs`, one in `tests/cli.rs`.
+
 > **Post-ship addendum, 2026-10-29:** added `replay_detects_divergence_when_a_recorded_result_is_tampered_with`, which tampers a stored `model.call` event's payload directly in the SQLite file and asserts `replay()` reports `identical == false`, proving divergence detection catches content drift and not only missing-key errors (design.md §3).
 
 **Files:**
@@ -3861,7 +3863,7 @@ Each item below gets its own plan once v0 ships and the single-agent baseline in
 - **Before the first release:**
   - [x] F1: verified-completion `check` warning and `examples/verified-answer.yaml` (2026-11-07; see the Task 5 and Task 14 addenda)
 - **v1 plan, "parallel and cache":**
-  - [ ] F3: `interrupted` status on Ctrl-C and `slaterun resume`. Resume is fork at the last event, so it is the first slice of fork; build it ahead of the parallel scheduler.
+  - [x] F3: `interrupted` status on Ctrl-C and `slaterun resume` (2026-11-09; see the Task 12 addendum). Resume is fork at the last event, so it is the first slice of fork.
   - [ ] F4: `slaterun audit` (repeated work, unresolved failures, unverified completion), right after F3
   - [ ] writer task and channel
   - [ ] parallel scheduler with staggered wakes

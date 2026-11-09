@@ -11,7 +11,7 @@ Slaterun already follows the first lesson by design. This proposal covers the re
 |---|---|---|---|---|
 | F1 | Verified-completion example and `check` warning | Outer workflow enforces the rules | Done 2026-11-07 | S |
 | F2 | Compaction by offloading, not summary | A narrative summary drops what the next session needs | Doc done 2026-11-07, code in v1 | S doc, M code |
-| F3 | `interrupted` status and `slaterun resume` | Resume interrupted tasks | v1, first slice of fork | M |
+| F3 | `interrupted` status and `slaterun resume` | Resume interrupted tasks | Done 2026-11-09 | M |
 | F4 | `slaterun audit` | Did it redo work, miss failures, claim done without checking? | v1, after F3 | M |
 | F5 | Fresh wake on context pressure | Progress lives outside the context window | When a real run hits the window | M |
 | F6 | Harness as a board participant | Hybrid: workflow outside, harness inside | Later, after a spike | L |
@@ -137,14 +137,14 @@ agents:
 
 **Proposal.**
 1. **Ctrl-C.** `scheduler::run` races `drive` against `tokio::signal::ctrl_c()`. On the signal it appends `run.stop {reason: "interrupted"}` and `run.end`, with status `interrupted`. Child processes already die with the dropped future (`kill_on_drop`). `interrupted` is a stopped status, exit code 1.
-2. **`slaterun resume <run-id> [file]`.** Starts a new run that serves the original's recorded effects in order, then switches to live at the first effect with nothing left to serve. This is the v1 "fork from event N" with N at the end of the run, so build it as the first slice of fork.
+2. **`slaterun resume <run-id> <file>`.** Starts a new run that serves the original's recorded effects in order, then switches to live at the first effect with nothing left to serve. This is the v1 "fork from event N" with N at the end of the run, so build it as the first slice of fork.
 
 **Design.**
 - **Effects mode.** A new `Mode::Resume(Recorded)` serves recorded results like replay. Once every recorded result has been served, effects run live. A missing result before that point is still a `replay diverged` error, so a resume never silently mixes a changed run with recorded data.
-- **Config.** `file` is optional and defaults to the stored config text. Passing a file lets the user raise `budget` or `loop_threshold`. A change that alters requests (an instruction, a model) diverges before the switch and fails; editing mid-run is v2 edit-and-continue.
+- **Config.** `file` is required: live effects resolve relative paths (scripts, functions, response files) against the config's directory, and the stored config text does not record it. Editing the file lets the user raise `budget` or `loop_threshold`. A change that alters requests (an instruction, a model) diverges before the switch and fails; editing mid-run is v2 edit-and-continue.
 - **MCP.** Replay never starts MCP servers, but a resumed run needs them after the switch. In resume mode `mcp.list` always runs live, and the listed tools must equal the recorded list; otherwise the run errors with "MCP server changed since the original run".
 - **Budget.** Spend is rebuilt from the replayed cost settlements, so the budget covers the whole task across resumes, not each attempt.
-- **Lineage.** The new run stores `resumed_from` and `resume_seq` (the `seq` of its first live effect) in the `runs` table. They are columns, not log events: an extra event would make a replay of the resumed run diverge. This needs a small migration (`ALTER TABLE runs ADD COLUMN`), since the schema is created with `CREATE TABLE IF NOT EXISTS`. The viewer shows a `resume` tag next to the existing `replay` tag.
+- **Lineage.** The new run stores `resumed_from` in the `runs` table. It is a column, not a log event: an extra event would make a replay of the resumed run diverge. The resume point needs no column: it is the effect after the original run's last recorded one, which F4 can count. This needs a small migration (`ALTER TABLE runs ADD COLUMN`), since the schema is created with `CREATE TABLE IF NOT EXISTS`. The viewer shows a `resume` tag next to the existing `replay` tag.
 - **Which runs.** `interrupted`, `running` (crashed), `budget` and `error`. A `loop` run hits the same loop again unless `loop_threshold` is raised; F4 shows why it looped.
 
 **Known risk.** If the process dies after an effect ran but before it was recorded (say, a `shell` command that wrote a file), resume runs it again. Fixing that needs idempotency keys, which this proposal does not add. Release notes must say so.
@@ -153,12 +153,21 @@ agents:
 
 **Test.** Record a run against the fake provider, cut its events after effect N to simulate a crash, resume it: the run reaches `done`, and no live call is made for the first N effects. A second test changes an instruction in `file` and expects `replay diverged` before the switch.
 
+**Status.** Shipped 2026-11-09. Tests:
+- `resume_finishes_a_budget_stopped_run_without_redoing_recorded_calls` uses a `steps: 1` budget stop rather than cut events: the same path, with less test plumbing.
+- `resume_with_a_changed_instruction_diverges_before_going_live`.
+- Effects unit tests cover serving then going live, early divergence, and the `mcp.list` check.
+- `opening_a_v0_database_adds_the_resumed_from_column` covers the migration.
+- `ctrl_c_interrupts_a_run_and_resume_finishes_it` in `tests/cli.rs` covers SIGINT and the `resume` subcommand.
+
+A first version of the Ctrl-C test failed about 1 run in 25. `tokio::select!` polls its branches in random order, and `ctrl_c()` installs its handler only on first poll, so `drive` could start a step before the handler existed. The select is now `biased` with the signal branch first, and the test passed 40 runs in a row.
+
 ## F4. `slaterun audit <run-id>`
 **Problem.** The article's three post-resume checks, plus "business rule failed or agent misbehaved?", can all be answered from the log, but nothing reads it that way. Loop detection only catches one agent repeating the same call with the same result three times, and it stops the run rather than reporting.
 
 **Proposal.** A read-only command over one run's events. It prints findings in three groups, spends nothing, and exits 1 when group 2 or 3 has a finding, so CI can use it.
 
-1. **Repeated work.** `tool.call` and `script.run` effect keys seen more than once, by any agent. In a resumed run, keys first seen before `resume_seq` and seen again after it are marked as work redone after the resume. Informational only: re-reading a file after editing it is legitimate.
+1. **Repeated work.** `tool.call` and `script.run` effect keys seen more than once, by any agent. In a resumed run, keys first seen before the resume point (the original run's effect count) and seen again after it are marked as work redone after the resume. Informational only: re-reading a file after editing it is legitimate.
 2. **Unresolved failures.**
    - `board.reject` of kind K by agent A, with no later `board.write` of K by A.
    - `script.error` by participant S, with no later successful `script.run` by S.
@@ -244,7 +253,7 @@ agents:
 |---|---|---|---|
 | 1 | F1 | Done 2026-11-07; cleared release blocker #3 | none |
 | 2 | F2 | Doc done 2026-11-07; code with the v1 caching work | none |
-| 3 | F3 | v1, ahead of the parallel scheduler | none |
+| 3 | F3 | Done 2026-11-09 | none |
 | 4 | F4 | v1, right after F3 | F3 for the resume split; useful without it |
 | 5 | F5 | When a real run hits the context window | none |
 | 6 | F6 | Later, after a spike | F3 and F4 make it easier to debug |
