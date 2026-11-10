@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(go test *)",
+      "Bash(cargo test *)",
+      "Bash(cargo test)",
+      "Bash(go vet *)",
+      "Bash(gofmt -l *)",
+      "Bash(golangci-lint run *)"
+    ]
+  }
+}

@@ -273,7 +273,7 @@ Status as of 2026-11-07: `[x]` done, `[ ]` waits for the feature it describes.
 - [x] [product.md](product.md): replace the summary-entry compaction wording ("How a run works" step 3, the Caching section, v1 scope item 6) with F2. Also done in [performance.md](performance.md) and [implementation_plan.md](implementation_plan.md).
 - [x] [design.md](design.md) §12: the new `check` warning (F1).
 - [ ] [design.md](design.md): §2 config keys (`view`, `context`), §3 lifecycle (`interrupted`, resume), §6 events (`step.context_full`), §13 CLI (`resume`, `audit`), §16 deltas.
-- [ ] [difference.md](difference.md): one line on frameworks vs harnesses, and harnesses (Deep Agents, Claude Code) in the comparison.
+- [x] [difference.md](difference.md): frameworks vs harnesses section added 2026-11-10.
 - [x] README: point the quick start at `examples/verified-answer.yaml`.
 - [x] [product_slaterun.md](product_slaterun.md): mark release blocker #3 as covered by F1.
 - [x] [implementation_plan.md](implementation_plan.md): F1 recorded as addenda on Tasks 5 and 14; F1 to F6 added to "After v0" with status.
