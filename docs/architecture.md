@@ -43,7 +43,8 @@ v0 is one Rust crate, `slaterun`, with a library and a binary. It runs one async
 | `src/canon.rs` | canonical JSON and the length-prefixed BLAKE3 hash | – |
 | `src/log.rs` | SQLite schema, runs, append-with-chain, event reads | canon |
 | `src/config.rs` | YAML types, load, validation | board (field checks) |
-| `src/check.rs` | trigger table, cycle and unwritten-kind warnings | config |
+| `src/check.rs` | trigger table, cycle, unwritten-kind and model-ends-run warnings | config |
+| `src/audit.rs` | `audit`, `audit_run`: repeated work, unresolved failures, unverified finish | config, log, canon |
 | `src/board.rs` | `Entry`, `Board`, field validation, JSON Schema for kinds | config types |
 | `src/provider.rs` | neutral message types, `Provider`, `Providers`, render/send/parse | config, canon |
 | `src/effects.rs` | `Mode`, `Recorded`, `Effects::run` | log, canon |
@@ -53,7 +54,7 @@ v0 is one Rust crate, `slaterun`, with a library and a binary. It runs one async
 | `src/tools.rs` | `AgentTools`: tool definitions, execution, approvals | config, board, script, mcp, provider (`ToolDef`) |
 | `src/mcp.rs` | `Mcp`: connect, list and call over rmcp | provider (`ToolDef`) |
 | `src/agent.rs` | `Ctx`, `model_step`, `script_step`, `post` | everything above |
-| `src/scheduler.rs` | `run`, `replay`, `Outcome` | agent, effects, log |
+| `src/scheduler.rs` | `run`, `replay`, `resume`, `Outcome` | agent, effects, log |
 | `src/ui.rs`, `src/ui/index.html` | HTTP API, SSE, single-page viewer | log |
 | `src/main.rs` | clap CLI | lib |
 

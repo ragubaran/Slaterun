@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod audit;
 pub mod board;
 pub mod budget;
 pub mod canon;

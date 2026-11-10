@@ -12,7 +12,7 @@ Slaterun already follows the first lesson by design. This proposal covers the re
 | F1 | Verified-completion example and `check` warning | Outer workflow enforces the rules | Done 2026-11-07 | S |
 | F2 | Compaction by offloading, not summary | A narrative summary drops what the next session needs | Doc done 2026-11-07, code in v1 | S doc, M code |
 | F3 | `interrupted` status and `slaterun resume` | Resume interrupted tasks | Done 2026-11-09 | M |
-| F4 | `slaterun audit` | Did it redo work, miss failures, claim done without checking? | v1, after F3 | M |
+| F4 | `slaterun audit` | Did it redo work, miss failures, claim done without checking? | Done 2026-11-10 | M |
 | F5 | Fresh wake on context pressure | Progress lives outside the context window | When a real run hits the window | M |
 | F6 | Harness as a board participant | Hybrid: workflow outside, harness inside | Later, after a spike | L |
 
@@ -194,6 +194,8 @@ rules: 2 feedback entries from verify, 0 denials | agent: 1 reject, 0 tool error
 
 **Touches.** New `src/audit.rs`: a pure function over the events and the stored config. `src/main.rs` for the command. Later: `GET /api/runs/{id}/audit` and a viewer panel; v2 `slaterun test` can assert that a run audits clean.
 
+**Status.** Shipped 2026-11-10 (design.md §17). Differences from the sketch above: the footer counts loops too, a failed `script.error` without a later success is reported by seq like the others, and the viewer panel is not built. Tests: three in `audit.rs` (repeat, reject and model-written finish; fixed failures plus script verdict audit clean; resume split, max_turns, budget and crashed runs) and `slaterun audit` assertions in both CLI tests.
+
 **Test.** A fixture run with one repeated tool call, one unresolved reject and a model-written `until` entry produces exactly those three findings and exit code 1.
 
 ## F5. Fresh wake on context pressure
@@ -254,7 +256,7 @@ agents:
 | 1 | F1 | Done 2026-11-07; cleared release blocker #3 | none |
 | 2 | F2 | Doc done 2026-11-07; code with the v1 caching work | none |
 | 3 | F3 | Done 2026-11-09 | none |
-| 4 | F4 | v1, right after F3 | F3 for the resume split; useful without it |
+| 4 | F4 | Done 2026-11-10 | F3 for the resume split; useful without it |
 | 5 | F5 | When a real run hits the context window | none |
 | 6 | F6 | Later, after a spike | F3 and F4 make it easier to debug |
 

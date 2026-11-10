@@ -45,6 +45,10 @@ run:
     let replay_out = String::from_utf8_lossy(&replay.stdout).to_string();
     assert!(replay.status.success() && replay_out.starts_with("identical"), "{replay_out}");
 
+    let audit = Command::new(bin).arg("--db").arg(&db).args(["audit", &run_id]).output().unwrap();
+    let audit_out = String::from_utf8_lossy(&audit.stdout);
+    assert!(!audit.status.success() && audit_out.contains("model agent `solo` (unverified)"), "{audit_out}");
+
     let show = Command::new(bin).arg("--db").arg(&db).args(["show", &run_id]).output().unwrap();
     assert!(String::from_utf8_lossy(&show.stdout).contains("board.write"));
 
@@ -116,4 +120,7 @@ fn ctrl_c_interrupts_a_run_and_resume_finishes_it() {
     let runs = Command::new(bin).arg("--db").arg(&db).arg("runs").output().unwrap();
     let runs_out = String::from_utf8_lossy(&runs.stdout);
     assert!(runs_out.contains("interrupted") && runs_out.contains(&format!("resumed from {run_id}")), "{runs_out}");
+    let resumed_id = resumed_out.split_whitespace().nth(1).unwrap().trim_end_matches(':').to_string();
+    let audit = Command::new(bin).arg("--db").arg(&db).args(["audit", &resumed_id]).output().unwrap();
+    assert!(audit.status.success(), "{}", String::from_utf8_lossy(&audit.stdout));
 }

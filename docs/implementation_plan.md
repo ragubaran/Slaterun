@@ -3604,6 +3604,8 @@ git commit -m "feat: localhost trace viewer with live SSE tail"
 
 ### Task 14: CLI, end-to-end test and README
 
+> **Post-ship addendum, 2026-11-10 ([proposal-feature.md](proposal-feature.md) F4):** new `src/audit.rs` (`audit`, `audit_run`) and command `slaterun audit <run>` (design.md §17). It exits 1 on an unresolved failure or an incomplete or unverified finish. New tests: three in `audit.rs`, plus audit assertions in `tests/cli.rs`.
+
 > **Post-ship addendum, 2026-11-07 ([proposal-feature.md](proposal-feature.md) F1):** the repo now ships `examples/verified-answer.yaml` with `examples/checks/verify.py`. Model agents research and draft; a script participant writes the `until` kind (`approved`) only when the draft cites two http(s) sources. The README quick start runs this example instead of a missing `agent.yaml`. New test in `tests/cli.rs`: `shipped_examples_pass_check_and_end_on_a_script_verdict` runs `slaterun check` on every `examples/*.yaml` and fails on the new model-can-end-the-run warning. The example was also run end to end offline with the fake provider swapped in (status `done`); a live Anthropic run is still open. Steps below are the original v0 build.
 
 **Files:**
@@ -3864,7 +3866,7 @@ Each item below gets its own plan once v0 ships and the single-agent baseline in
   - [x] F1: verified-completion `check` warning and `examples/verified-answer.yaml` (2026-11-07; see the Task 5 and Task 14 addenda)
 - **v1 plan, "parallel and cache":**
   - [x] F3: `interrupted` status on Ctrl-C and `slaterun resume` (2026-11-09; see the Task 12 addendum). Resume is fork at the last event, so it is the first slice of fork.
-  - [ ] F4: `slaterun audit` (repeated work, unresolved failures, unverified completion), right after F3
+  - [x] F4: `slaterun audit` (repeated work, unresolved failures, unverified completion), 2026-11-10; see the Task 14 addendum
   - [ ] writer task and channel
   - [ ] parallel scheduler with staggered wakes
   - [ ] escrow budgets

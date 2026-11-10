@@ -35,6 +35,7 @@ slaterun.yaml → config → check          (slaterun check)
 | `provider` | OpenAI / Anthropic / script request-response |
 | `effects` | the live-vs-replay boundary |
 | `budget` / `loops` | spend cap, loop detection |
+| `audit` | `slaterun audit`: repeated work, unresolved failures, unverified finish |
 | `tools` / `mcp` / `script` | built-in tools, MCP client, command runner |
 | `agent` / `scheduler` | model/script steps, the run loop, replay |
 | `ui` | trace viewer: HTTP API, SSE, single-page app |

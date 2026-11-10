@@ -290,6 +290,7 @@ Anthropic replies carry a unique ID, so repeated model calls only trip the check
 | `slaterun run <file>` | live run; prints `run <id>: <status>` | 0 for `done`/`quiet`, 1 otherwise |
 | `slaterun replay <run>` | replay; prints `identical` or `diverged` with both heads | 0 if identical, 1 otherwise |
 | `slaterun resume <run> <file>` | continue a stopped or crashed run (§7); prints `run <id>: <status> (resumed from <run>)` | 0 for `done`/`quiet`, 1 otherwise |
+| `slaterun audit <run>` | read-only check of one run's log (§17); prints three groups and a rules-vs-agent footer | 0 if clean, 1 on an unresolved failure or an incomplete or unverified finish |
 | `slaterun runs` | list runs, marking `replay of` and `resumed from` | 0 |
 | `slaterun show <run>` | print events, one line each | 0 |
 | `slaterun ui [--port 7878]` | serve the viewer on `127.0.0.1` | – |
@@ -316,6 +317,17 @@ All commands take `--db <path>`, default `slaterun.db` in the current directory.
 - **No OS sandbox yet (v2).** Shell, functions, scripts and MCP servers run with the user's permissions. The README and `slaterun check` output must say so.
 - **`fs` scoping** blocks absolute paths and `..` but not symlinks that point outside the directory. The sandbox fixes this in v2.
 - **The UI** binds to localhost only and has no authentication. It does reach out to Google Fonts for its typefaces (§14); no run or event data is sent there.
+
+## 17. Audit
+`slaterun audit <run>` reads one run's events and its stored config. It spends nothing and calls nothing outside.
+- **Repeated work** (informational, never fails): `tool.call` and `script.run` effect keys seen more than once, with the agents involved. In a resumed run, repeats of keys first seen before the resume point are marked `(N after resume)`. The resume point is the number of effects the original run recorded.
+- **Unresolved failures** (exit 1):
+  - `board.reject` with no later `board.write` of that kind by the same agent;
+  - `script.error` with no later successful `script.run` by that participant;
+  - a failed `tool.call` with no later successful call of the same tool by the same agent (`denied by` results count as denials, not failures);
+  - `step.max_turns`.
+- **Completion** (exit 1 unless `ok`): `done` is verified only when the last `until` entry was written by a script participant. A model-written one is `unverified`. `quiet` with an `until` kind means it was never written. `budget`, `loop`, `interrupted` and `error` print the stop reason. A run with no `run.end` is reported as crashed or still running.
+- **Footer:** rule outcomes (entries from script participants, approval denials) against agent problems (rejects, tool errors, `max_turns`, loops).
 
 ## 16. Deltas after v0
 | Version | Change | Where it lands |

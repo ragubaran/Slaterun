@@ -66,6 +66,8 @@ Replay, diff, trace-to-test and loop detection each exist somewhere in the marke
 | `slaterun run <file>` | Runs the agents live and records every step to `slaterun.db`. |
 | `slaterun replay <run-id>` | Re-runs a recorded run using only recorded results, with zero network calls, and reports `identical` or `diverged`. |
 | `slaterun runs` | Lists recorded runs. |
+| `slaterun resume <run-id> <file>` | Continues a stopped, interrupted or crashed run: recorded results first, then live. |
+| `slaterun audit <run-id>` | Checks a run's log for repeated work, unresolved failures and an unverified finish. Exit 1 on a problem. |
 | `slaterun show <run-id>` | Prints a run's events, one per line. |
 | `slaterun ui` | Serves the live trace viewer at `http://127.0.0.1:7878`. |
 

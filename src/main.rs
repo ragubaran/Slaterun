@@ -1,6 +1,6 @@
 use slaterun::effects::Mode;
 use slaterun::log::Log;
-use slaterun::{check, config, scheduler, ui};
+use slaterun::{audit, check, config, scheduler, ui};
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -26,6 +26,8 @@ enum Cmd {
     Replay { run_id: String },
     /// Continue a stopped or crashed run: serve its recorded effects, then go live
     Resume { run_id: String, file: PathBuf },
+    /// Check a run for repeated work, unresolved failures and an unverified finish
+    Audit { run_id: String },
     /// List runs
     Runs,
     /// Print a run's events
@@ -99,6 +101,21 @@ async fn real_main(cli: Cli) -> Result<ExitCode> {
                 );
                 Ok(ExitCode::FAILURE)
             }
+        }
+        Cmd::Audit { run_id } => {
+            let report = audit::audit_run(&Log::open(&cli.db)?, &run_id)?;
+            for (title, lines) in [("repeated work", &report.repeated), ("unresolved failures", &report.failures)] {
+                println!("{title}");
+                if lines.is_empty() {
+                    println!("  none");
+                }
+                for line in lines {
+                    println!("  {line}");
+                }
+            }
+            println!("completion\n  {}", report.completion.as_deref().unwrap_or("ok"));
+            println!("{}", report.summary);
+            Ok(if report.clean() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
         Cmd::Runs => {
             for r in Log::open(&cli.db)?.runs()? {
