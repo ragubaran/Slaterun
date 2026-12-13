@@ -3870,7 +3870,7 @@ Each item below gets its own plan once v0 ships and the single-agent baseline in
   - [ ] writer task and channel
   - [ ] parallel scheduler with staggered wakes
   - [ ] escrow budgets
-  - [ ] fork from event N, generalizing F3's resume to any event
+  - [x] fork from event N, generalizing F3's resume to any event (`slaterun fork <run> --at <seq> <file>`)
   - [ ] ping-pong and quiet-board detection
   - [ ] provider cache-aware pricing presets
   - [x] F2: compaction by offloading (collapsed index plus `read_entry`, no summaries).
@@ -3879,8 +3879,8 @@ Each item below gets its own plan once v0 ships and the single-agent baseline in
   - [ ] processors
 - **v2 plan, "debug and trust":**
   - [ ] breakpoints
-  - [ ] run diff
-  - [ ] `slaterun test` and `--tools recorded`, including an assertion that a run audits clean (F4)
+  - [x] run diff (`slaterun diff <old> <new> [--json]` + UI diff card)
+  - [x] `slaterun test` and `--tools-recorded`, including an assertion that a run audits clean (F4)
   - [ ] trust labels
   - [x] OS sandbox: env scrubbing, macOS Seatbelt (`sandbox-exec`) and Linux Landlock + seccomp (`fs: workspace-write | read-only | off`, `net: deny | allow`)
   - [ ] loopback egress proxy (domain-level network allowlist)

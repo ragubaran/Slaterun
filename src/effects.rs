@@ -34,6 +34,10 @@ impl Recorded {
         self.left -= 1;
         Ok(result)
     }
+
+    fn has(&self, key: &str) -> bool {
+        self.by_key.get(key).is_some_and(|q| !q.is_empty())
+    }
 }
 
 #[derive(Debug)]
@@ -42,6 +46,9 @@ pub enum Mode {
     Replay(Recorded),
     /// Serve every recorded result, in order, then run live.
     Resume(Recorded),
+    /// Run `model.call` live while serving recorded `tool.call` and `mcp.list` results (and
+    /// recorded `script.run` results when inputs match, falling back to live script execution).
+    ToolsRecorded(Recorded),
 }
 
 pub fn effect_key(kind: &str, request: &Value) -> String {
@@ -87,6 +94,9 @@ impl Effects {
                 fresh
             }
             Mode::Resume(rec) => rec.pop(kind, &key)?,
+            Mode::ToolsRecorded(_) if kind == "model.call" => live().await?,
+            Mode::ToolsRecorded(rec) if kind == "script.run" && !rec.has(&key) => live().await?,
+            Mode::ToolsRecorded(rec) => rec.pop(kind, &key)?,
         };
         log.append(run_id, kind, agent, json!({"effect_key": key, "request": request, "result": result}))?;
         Ok((key, result))

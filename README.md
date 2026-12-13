@@ -35,7 +35,7 @@ slaterun.yaml → config → check          (slaterun check)
 | `provider` | OpenAI / Anthropic / script request-response |
 | `effects` | the live-vs-replay boundary |
 | `budget` / `loops` | spend cap, loop detection |
-| `audit` | `slaterun audit`: repeated work, unresolved failures, unverified finish |
+| `audit` / `diff` / `testing` | `slaterun audit`, `slaterun diff`, `slaterun test` CI fixtures |
 | `sandbox` | env scrubbing, macOS Seatbelt (`sandbox-exec`), Linux Landlock + seccomp |
 | `tools` / `mcp` / `script` | built-in tools, MCP client, command runner |
 | `agent` / `scheduler` | model/script steps, the run loop, replay |
@@ -46,12 +46,19 @@ Full write-up, module dependencies and runtime model: [docs/architecture.md](doc
 ## Quick start
 
 ```sh
-cargo install --path .
+# Install prebuilt binary (macOS & Linux) or build from source:
+curl -fsSL https://raw.githubusercontent.com/ragubaran/Slaterun/main/scripts/install.sh | sh
+# or: cargo install --path .
+
 export ANTHROPIC_API_KEY=...
 slaterun check examples/verified-answer.yaml   # trigger table and warnings
 slaterun run examples/verified-answer.yaml     # live run, recorded to slaterun.db
-slaterun replay <run-id>         # exact replay with zero outside calls
-slaterun ui                      # http://127.0.0.1:7878
+slaterun replay <run-id>                       # exact replay with zero outside calls
+slaterun fork <run-id> --at 6 edited.yaml      # branch from event #6 and continue live
+slaterun diff <run-id> <fork-run-id>           # compare prefix, board/tool diffs, tokens and cost
+slaterun test add <run-id> --name verified     # freeze run into tests/slaterun/verified.json
+slaterun test                                  # offline CI regression + clean-audit check
+slaterun ui                                    # http://127.0.0.1:7878
 ```
 
 [`examples/verified-answer.yaml`](examples/verified-answer.yaml) has model agents research and draft an answer, while a script participant ([`checks/verify.py`](examples/checks/verify.py)) decides when the run is done. `slaterun check` warns when a model agent can end a run by writing the `until` kind itself.

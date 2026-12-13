@@ -116,3 +116,21 @@ async fn serves_index_sse_stream_and_500_on_corrupt_stored_config() {
         assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 }
+
+#[tokio::test]
+async fn serves_diff_between_two_runs_and_404_when_missing() {
+    let (_dir, log, r1) = seeded();
+    let r2 = log.start_run("cfg", None).unwrap();
+    log.append(&r2, "board.write", Some("a"), json!({"kind": "q", "data": {"text": "changed"}, "by": "a"})).unwrap();
+    let app = app(log);
+
+    let diff = get_json(app.clone(), &format!("/api/runs/{r1}/diff/{r2}")).await;
+    assert_eq!(diff["identical"], false);
+    assert_eq!(diff["first_diverged_seq"], 1);
+
+    let resp = app
+        .oneshot(Request::get(format!("/api/runs/{r1}/diff/nope")).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}

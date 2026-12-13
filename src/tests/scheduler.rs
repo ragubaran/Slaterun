@@ -109,3 +109,63 @@ for line in sys.stdin:
     let usd_out = run(&usd_cfg, &usd_yaml, &log, Mode::Live, None).await.unwrap();
     assert_eq!(usd_out.status, "budget");
 }
+
+#[tokio::test]
+async fn fork_at_mid_run_event_replays_prefix_and_runs_modified_downstream_agent_live() {
+    let dir = tempfile::tempdir().unwrap();
+    let resp_path = dir.path().join("r.jsonl");
+    let post_finding = json!({"choices": [{"message": {"role": "assistant", "content": null, "tool_calls": [
+        {"id": "c1", "type": "function", "function": {"name": "post", "arguments": "{\"kind\":\"finding\",\"data\":{\"claim\":\"c1\"}}"}}
+    ]}}]});
+    let done = json!({"choices": [{"message": {"role": "assistant", "content": "done"}}]});
+    let post_old = json!({"choices": [{"message": {"role": "assistant", "content": null, "tool_calls": [
+        {"id": "c2", "type": "function", "function": {"name": "post", "arguments": "{\"kind\":\"answer\",\"data\":{\"text\":\"old\"}}"}}
+    ]}}]});
+    let post_new = json!({"choices": [{"message": {"role": "assistant", "content": null, "tool_calls": [
+        {"id": "c2", "type": "function", "function": {"name": "post", "arguments": "{\"kind\":\"answer\",\"data\":{\"text\":\"forked-new\"}}"}}
+    ]}}]});
+    std::fs::write(&resp_path, format!("{post_finding}\n{done}\n{post_old}\n{done}\n")).unwrap();
+
+    let yaml = r#"
+providers:
+  fake: { kind: script, responses: r.jsonl }
+board:
+  question: { text: string }
+  finding: { claim: string }
+  answer: { text: string }
+agents:
+  researcher: { model: fake/m, on: question, writes: [finding] }
+  writer: { model: fake/m, on: finding, writes: [answer] }
+run:
+  post: { question: { text: "q" } }
+  until: answer
+"#;
+    let log = Log::open(&dir.path().join("t.db")).unwrap();
+    let cfg = config::parse(yaml, dir.path()).unwrap();
+    let orig = run(&cfg, yaml, &log, Mode::Live, None).await.unwrap();
+    assert_eq!(orig.status, "done");
+
+    // Find the sequence number right after `researcher` finished (second `cost` event, before `writer` woke).
+    let events = log.events(&orig.run_id, 0).unwrap();
+    let writer_wake_seq = events.iter().find(|e| e.kind == "wake" && e.agent.as_deref() == Some("writer")).unwrap().seq;
+    let fork_point = writer_wake_seq - 1;
+
+    assert!(fork(&log, &orig.run_id, -1, &cfg, yaml).await.is_err());
+    assert!(fork(&log, &orig.run_id, 9999, &cfg, yaml).await.is_err());
+
+    // Edit `writer` instruction and provide only `writer`'s live responses in `r.jsonl`.
+    std::fs::write(&resp_path, format!("{post_new}\n{done}\n")).unwrap();
+    let edited_yaml = yaml.replace("writer: { model: fake/m", "writer: { model: fake/m, instruction: Be concise");
+    let edited_cfg = config::parse(&edited_yaml, dir.path()).unwrap();
+    let forked = fork(&log, &orig.run_id, fork_point, &edited_cfg, &edited_yaml).await.unwrap();
+    assert_eq!(forked.status, "done");
+
+    let (info, _) = log.run(&forked.run_id).unwrap().unwrap();
+    assert_eq!(info.resumed_from.as_deref(), Some(orig.run_id.as_str()));
+    assert_eq!(info.fork_seq, Some(fork_point));
+
+    // Also exercise `run_tools_recorded`.
+    std::fs::write(&resp_path, format!("{post_finding}\n{done}\n{post_new}\n{done}\n")).unwrap();
+    let tr = run_tools_recorded(&log, &orig.run_id, &edited_cfg, &edited_yaml).await.unwrap();
+    assert_eq!(tr.status, "done");
+}

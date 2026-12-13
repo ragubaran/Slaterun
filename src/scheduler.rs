@@ -8,7 +8,7 @@ use crate::loops::LoopDetector;
 use crate::mcp::Mcp;
 use crate::provider::{Providers, ToolDef};
 use crate::tools::{self, AgentTools, ListedMcp};
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use serde_json::json;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
@@ -35,6 +35,28 @@ pub async fn resume(log: &Log, run_id: &str, cfg: &Config, config_text: &str) ->
     let recorded = Recorded::from_events(&log.events(run_id, 0)?);
     let new_id = log.start_resumed_run(config_text, run_id)?;
     finish(cfg, log, new_id, Mode::Resume(recorded)).await
+}
+
+/// Branches a run from event `at_seq` (`0..=last_seq`): replays recorded effects up to `at_seq`,
+/// then switches to live execution with `cfg`.
+pub async fn fork(log: &Log, run_id: &str, at_seq: i64, cfg: &Config, config_text: &str) -> Result<Outcome> {
+    log.run(run_id)?.ok_or_else(|| anyhow!("no run `{run_id}`"))?;
+    let events = log.events(run_id, 0)?;
+    let max_seq = events.last().map(|e| e.seq).unwrap_or(0);
+    if at_seq < 0 || at_seq > max_seq {
+        bail!("fork seq {at_seq} is out of range for run `{run_id}` (0..={max_seq})");
+    }
+    let prefix: Vec<_> = events.into_iter().filter(|e| e.seq <= at_seq).collect();
+    let recorded = Recorded::from_events(&prefix);
+    let new_id = log.start_forked_run(config_text, run_id, at_seq)?;
+    finish(cfg, log, new_id, Mode::Resume(recorded)).await
+}
+
+/// Runs `cfg` live for `model.call`s while serving tool and MCP results recorded in `from_run_id`.
+pub async fn run_tools_recorded(log: &Log, from_run_id: &str, cfg: &Config, config_text: &str) -> Result<Outcome> {
+    log.run(from_run_id)?.ok_or_else(|| anyhow!("no run `{from_run_id}`"))?;
+    let recorded = Recorded::from_events(&log.events(from_run_id, 0)?);
+    run(cfg, config_text, log, Mode::ToolsRecorded(recorded), None).await
 }
 
 async fn finish(cfg: &Config, log: &Log, run_id: String, mode: Mode) -> Result<Outcome> {

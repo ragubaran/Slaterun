@@ -55,7 +55,7 @@
     background: var(--bg); color: var(--fg); font: 400 13px/1.45 var(--sans);
     -webkit-font-smoothing: antialiased;
   }
-  button, input { font: inherit; color: inherit; }
+  button, input, select { font: inherit; color: inherit; }
   button { cursor: pointer; background: none; border: 0; padding: 0; }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
   .mono { font-family: var(--mono); font-feature-settings: "zero"; }
@@ -316,6 +316,7 @@
     </div>
     <span class="badge" id="status-badge"><span class="led"></span><span></span></span>
     <span class="spacer"></span>
+    <select class="btn" id="diff-select" aria-label="Compare against another run"></select>
     <button class="btn" id="copy-id">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
       <span class="lbl">Copy ID</span>
@@ -335,6 +336,7 @@
   <div class="content">
     <section class="stats" id="stats" aria-label="Run overview"></section>
     <section class="card audit-card" id="audit" hidden aria-label="Run audit"></section>
+    <section class="card audit-card" id="diff" hidden aria-label="Run diff"></section>
 
     <section class="card" aria-labelledby="events-h">
       <div class="panel-head">
@@ -391,6 +393,8 @@ let current = null;
 let currentEvents = [];
 let currentLimits = { usd: null, steps: null };
 let currentAudit = null;
+let currentDiff = null;
+let diffTargetId = "";
 let t0 = null;
 let source = null;
 const hiddenKinds = new Set();
@@ -410,7 +414,7 @@ function renderRuns() {
     const meta = el("span", "run-meta");
     meta.append(el("span", "", r.status), el("span", "", "·"), el("span", "", relTime(r.started_ms)));
     if (r.replay_of) meta.append(el("span", "tag", "replay"));
-    if (r.resumed_from) meta.append(el("span", "tag", "resume"));
+    if (r.resumed_from) meta.append(el("span", "tag", r.fork_seq != null ? "fork #" + r.fork_seq : "resume"));
     b.append(led, el("span", "run-id", r.run_id), meta);
     b.onclick = () => select(r);
     li.append(b);
@@ -556,7 +560,55 @@ function renderHeader() {
   badge.style.setProperty("--c", c);
   badge.querySelector(".led").style.setProperty("--c", c);
   badge.querySelector(".led").classList.toggle("live", !!current && current.status === "running");
-  badge.lastElementChild.textContent = current ? current.status + (current.replay_of ? " · replay" : current.resumed_from ? " · resume" : "") : "";
+  badge.lastElementChild.textContent = current ? current.status + (current.replay_of ? " · replay" : current.resumed_from ? (current.fork_seq != null ? " · fork #" + current.fork_seq : " · resume") : "") : "";
+  renderDiffSelect();
+}
+
+function renderDiffSelect() {
+  const sel = $("diff-select");
+  const opts = [el("option", "", "Compare run…")];
+  opts[0].value = "";
+  if (current) {
+    for (const r of runs) {
+      if (r.run_id === current.run_id) continue;
+      const o = el("option", "", r.run_id + " (" + r.status + ")");
+      o.value = r.run_id;
+      if (r.run_id === diffTargetId) o.selected = true;
+      opts.push(o);
+    }
+  }
+  sel.replaceChildren(...opts);
+  sel.hidden = opts.length <= 1;
+}
+
+function renderDiff() {
+  const box = $("diff");
+  if (!current || !currentDiff) { box.hidden = true; box.replaceChildren(); return; }
+  box.hidden = false;
+  const d = currentDiff;
+  const head = el("div", "audit-head");
+  head.append(el("h2", "", "Diff vs " + d.new_run_id));
+  const pill = el("span", "badge", d.identical ? "identical" : "diverged #" + d.first_diverged_seq);
+  pill.style.setProperty("--c", d.identical ? "var(--ok)" : "var(--warn)");
+  const summary = `shared ${d.shared_prefix_events} ev | cost ${(d.cost_delta_usd >= 0 ? "+" : "")}$${d.cost_delta_usd.toFixed(4)} | in ${d.old_tokens.input}->${d.new_tokens.input} out ${d.old_tokens.output}->${d.new_tokens.output}`;
+  head.append(pill, el("span", "audit-summary", summary));
+  const nodes = [head];
+  const group = (title, items) => {
+    if (!items || !items.length) return;
+    const g = el("div", "audit-group");
+    g.append(el("div", "audit-group-title", title));
+    const ul = el("ul", "audit-list");
+    for (const text of items) {
+      const li = el("li", "audit-item", text);
+      li.style.setProperty("--k", text.startsWith("+") ? "var(--ok)" : "var(--bad)");
+      ul.append(li);
+    }
+    g.append(ul);
+    nodes.push(g);
+  };
+  group("Board changes", d.board_changes);
+  group("Effect changes", d.effect_changes);
+  box.replaceChildren(...nodes);
 }
 
 // ---------- Audit ----------
@@ -605,6 +657,15 @@ async function loadAudit(runId) {
   } catch { currentAudit = null; renderAudit(); }
 }
 
+async function loadDiff(oldId, newId) {
+  if (!oldId || !newId) { currentDiff = null; renderDiff(); return; }
+  try {
+    const resp = await fetch("/api/runs/" + encodeURIComponent(oldId) + "/diff/" + encodeURIComponent(newId));
+    currentDiff = resp.ok ? await resp.json() : null;
+  } catch { currentDiff = null; }
+  renderDiff();
+}
+
 function select(run) {
   if (source) source.close();
   current = run;
@@ -612,10 +673,13 @@ function select(run) {
   t0 = null;
   currentLimits = { usd: null, steps: null };
   currentAudit = null;
+  currentDiff = null;
+  diffTargetId = "";
   $("events").replaceChildren();
   renderHeader();
   renderStats();
   renderAudit();
+  renderDiff();
   renderFilters();
   applyFilters();
   renderRuns();
@@ -641,6 +705,7 @@ async function copyText(text, btn) {
   const prev = lbl.textContent; lbl.textContent = "Copied"; setTimeout(() => (lbl.textContent = prev), 1200);
 }
 $("copy-id").onclick = () => copyText(current ? current.run_id : "", $("copy-id"));
+$("diff-select").onchange = (ev) => { diffTargetId = ev.target.value; loadDiff(current?.run_id, diffTargetId); };
 $("run-search").oninput = renderRuns;
 $("ev-search").oninput = (ev) => { query = ev.target.value.trim().toLowerCase(); applyFilters(); };
 document.addEventListener("keydown", (ev) => {

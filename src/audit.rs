@@ -27,7 +27,15 @@ pub fn audit_run(log: &Log, run_id: &str) -> Result<Report> {
     let (info, text) = log.run(run_id)?.ok_or_else(|| anyhow!("no run `{run_id}`"))?;
     let cfg = config::parse(&text, Path::new("."))?;
     let resume_at = match &info.resumed_from {
-        Some(from) => Some(log.events(from, 0)?.iter().filter(|e| e.payload.get("effect_key").is_some()).count()),
+        Some(from) => {
+            let cutoff = info.fork_seq.unwrap_or(i64::MAX);
+            Some(
+                log.events(from, 0)?
+                    .iter()
+                    .filter(|e| e.seq <= cutoff && e.payload.get("effect_key").is_some())
+                    .count(),
+            )
+        }
         None => None,
     };
     Ok(audit(&cfg, &log.events(run_id, 0)?, resume_at))
