@@ -190,6 +190,17 @@
   }
   .stat-hint { color: var(--muted); font-size: 11.5px; }
 
+  /* audit panel */
+  .audit-card { padding: 14px 16px; display: grid; gap: 10px; }
+  .audit-card[hidden] { display: none; }
+  .audit-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .audit-head h2 { margin: 0; font-size: 14px; font-weight: 600; }
+  .audit-summary { color: var(--muted); font: 400 11.5px/1.4 var(--mono); }
+  .audit-group { display: grid; gap: 4px; }
+  .audit-group-title { font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+  .audit-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+  .audit-item { font: 400 12px/1.45 var(--mono); color: var(--fg-2); padding: 6px 10px; border-radius: 6px; background: var(--surface-2); border-left: 3px solid var(--k, var(--muted)); word-break: break-word; }
+
   /* events panel */
   .panel-head { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 14px 16px; border-bottom: 1px solid var(--line); }
   .panel-head h2 { margin: 0; font-size: 14px; font-weight: 600; }
@@ -332,6 +343,7 @@
 
   <div class="content">
     <section class="stats" id="stats" aria-label="Run overview"></section>
+    <section class="card audit-card" id="audit" hidden aria-label="Run audit"></section>
 
     <section class="card" aria-labelledby="events-h">
       <div class="panel-head">
@@ -395,11 +407,47 @@ const BASE = [
 ];
 const withEnd = (status, error = null) => BASE.map((e) => e.kind === "run.end" ? { ...e, payload: { error, status } } : e);
 const RUNS = [
-  { run_id: "192596d0d0f42b40", status: "done", ago: "2m ago", limits: { usd: 5, steps: 10 }, events: withEnd("done") },
-  { run_id: "7a1e9c0ff3b2d511", status: "running", ago: "just now", limits: { usd: 5, steps: 10 }, events: BASE.slice(0, 11) },
-  { run_id: "bddb82a198ea19cd", status: "budget", ago: "18m ago", limits: { usd: 0.0012, steps: 10 }, events: withEnd("budget") },
-  { run_id: "4418c2a0e9d7f663", status: "error", ago: "1h ago", replay_of: "192596d0d0f42b40", limits: { usd: 5, steps: 10 },
-    events: withEnd("error", "script failed").map((e) => e.seq === 12 ? { ...e, kind: "script.error", payload: { line: 7, message: "ReferenceError: src is not defined" } } : e) },
+  {
+    run_id: "192596d0d0f42b40", status: "done", ago: "2m ago", limits: { usd: 5, steps: 10 }, events: withEnd("done"),
+    audit: {
+      clean: true,
+      repeated: [],
+      failures: [],
+      completion: null,
+      summary: "rules: 1 entries from scripts, 0 denials | agent: 1 rejects, 0 tool errors, 0 max_turns, 0 loops",
+    },
+  },
+  {
+    run_id: "7a1e9c0ff3b2d511", status: "running", ago: "just now", limits: { usd: 5, steps: 10 }, events: BASE.slice(0, 11),
+    audit: {
+      clean: false,
+      repeated: [],
+      failures: ["seq 8: board.reject output line by researcher: missing field `source`"],
+      completion: "incomplete: no run.end (crashed, or still running)",
+      summary: "rules: 0 entries from scripts, 0 denials | agent: 1 rejects, 0 tool errors, 0 max_turns, 0 loops",
+    },
+  },
+  {
+    run_id: "bddb82a198ea19cd", status: "budget", ago: "18m ago", resumed_from: "7a1e9c0ff3b2d511", limits: { usd: 0.0012, steps: 10 }, events: withEnd("budget"),
+    audit: {
+      clean: false,
+      repeated: ['tool.call search {"q":"rust performance benchmarks"} x2 by researcher (1 after resume)'],
+      failures: [],
+      completion: "incomplete: budget (budget: $0.0011 spent + $0.0004 worst case for the next call > $0.00 limit)",
+      summary: "rules: 0 entries from scripts, 0 denials | agent: 1 rejects, 0 tool errors, 0 max_turns, 0 loops",
+    },
+  },
+  {
+    run_id: "4418c2a0e9d7f663", status: "error", ago: "1h ago", replay_of: "192596d0d0f42b40", limits: { usd: 5, steps: 10 },
+    events: withEnd("error", "script failed").map((e) => e.seq === 12 ? { ...e, kind: "script.error", payload: { line: 7, message: "ReferenceError: src is not defined" } } : e),
+    audit: {
+      clean: false,
+      repeated: [],
+      failures: ["seq 12: script.error by researcher: ReferenceError: src is not defined"],
+      completion: "incomplete: error (script failed)",
+      summary: "rules: 0 entries from scripts, 0 denials | agent: 1 rejects, 0 tool errors, 0 max_turns, 0 loops",
+    },
+  },
 ];
 
 // ---------- State ----------
@@ -559,7 +607,38 @@ function renderHeader() {
   badge.lastElementChild.textContent = current.status + (current.replay_of ? " · replay" : current.resumed_from ? " · resume" : "");
 }
 
-function render() { renderRuns(); renderHeader(); renderStats(); renderFilters(); renderEvents(); }
+// ---------- Audit ----------
+function renderAudit() {
+  const box = $("audit");
+  const a = current?.audit;
+  if (!a) { box.hidden = true; box.replaceChildren(); return; }
+  box.hidden = false;
+  const head = el("div", "audit-head");
+  head.append(el("h2", "", "Audit"));
+  const pill = el("span", "badge", a.clean ? "clean" : "findings");
+  pill.style.setProperty("--c", a.clean ? "var(--ok)" : "var(--bad)");
+  head.append(pill, el("span", "audit-summary", a.summary || ""));
+  const nodes = [head];
+  const group = (title, items, color) => {
+    if (!items || !items.length) return;
+    const g = el("div", "audit-group");
+    g.append(el("div", "audit-group-title", title));
+    const ul = el("ul", "audit-list");
+    for (const text of items) {
+      const li = el("li", "audit-item", text);
+      li.style.setProperty("--k", color);
+      ul.append(li);
+    }
+    g.append(ul);
+    nodes.push(g);
+  };
+  if (a.completion) group("Completion", [a.completion], "var(--warn)");
+  group("Unresolved failures", a.failures, "var(--bad)");
+  group("Repeated work", a.repeated, "var(--info)");
+  box.replaceChildren(...nodes);
+}
+
+function render() { renderRuns(); renderHeader(); renderStats(); renderAudit(); renderFilters(); renderEvents(); }
 
 // ---------- Misc interactions ----------
 async function copyText(text, btn) {
