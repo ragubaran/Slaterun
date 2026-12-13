@@ -61,7 +61,7 @@
     background: var(--bg); color: var(--fg); font: 400 13px/1.45 var(--sans);
     -webkit-font-smoothing: antialiased;
   }
-  button, input { font: inherit; color: inherit; }
+  button, input, select { font: inherit; color: inherit; }
   button { cursor: pointer; background: none; border: 0; padding: 0; }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
   .mono { font-family: var(--mono); font-feature-settings: "zero"; }
@@ -190,6 +190,17 @@
   }
   .stat-hint { color: var(--muted); font-size: 11.5px; }
 
+  /* audit panel */
+  .audit-card { padding: 14px 16px; display: grid; gap: 10px; }
+  .audit-card[hidden] { display: none; }
+  .audit-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .audit-head h2 { margin: 0; font-size: 14px; font-weight: 600; }
+  .audit-summary { color: var(--muted); font: 400 11.5px/1.4 var(--mono); }
+  .audit-group { display: grid; gap: 4px; }
+  .audit-group-title { font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+  .audit-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+  .audit-item { font: 400 12px/1.45 var(--mono); color: var(--fg-2); padding: 6px 10px; border-radius: 6px; background: var(--surface-2); border-left: 3px solid var(--k, var(--muted)); word-break: break-word; }
+
   /* events panel */
   .panel-head { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 14px 16px; border-bottom: 1px solid var(--line); }
   .panel-head h2 { margin: 0; font-size: 14px; font-weight: 600; }
@@ -314,6 +325,7 @@
     </div>
     <span class="badge" id="status-badge"><span class="led"></span><span></span></span>
     <span class="spacer"></span>
+    <select class="btn" id="diff-select" aria-label="Compare against another run"></select>
     <button class="btn" id="copy-id">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
       <span class="lbl">Copy ID</span>
@@ -332,6 +344,8 @@
 
   <div class="content">
     <section class="stats" id="stats" aria-label="Run overview"></section>
+    <section class="card audit-card" id="audit" hidden aria-label="Run audit"></section>
+    <section class="card audit-card" id="diff" hidden aria-label="Run diff"></section>
 
     <section class="card" aria-labelledby="events-h">
       <div class="panel-head">
@@ -395,15 +409,52 @@ const BASE = [
 ];
 const withEnd = (status, error = null) => BASE.map((e) => e.kind === "run.end" ? { ...e, payload: { error, status } } : e);
 const RUNS = [
-  { run_id: "192596d0d0f42b40", status: "done", ago: "2m ago", limits: { usd: 5, steps: 10 }, events: withEnd("done") },
-  { run_id: "7a1e9c0ff3b2d511", status: "running", ago: "just now", limits: { usd: 5, steps: 10 }, events: BASE.slice(0, 11) },
-  { run_id: "bddb82a198ea19cd", status: "budget", ago: "18m ago", limits: { usd: 0.0012, steps: 10 }, events: withEnd("budget") },
-  { run_id: "4418c2a0e9d7f663", status: "error", ago: "1h ago", replay_of: "192596d0d0f42b40", limits: { usd: 5, steps: 10 },
-    events: withEnd("error", "script failed").map((e) => e.seq === 12 ? { ...e, kind: "script.error", payload: { line: 7, message: "ReferenceError: src is not defined" } } : e) },
+  {
+    run_id: "192596d0d0f42b40", status: "done", ago: "2m ago", limits: { usd: 5, steps: 10 }, events: withEnd("done"),
+    audit: {
+      clean: true,
+      repeated: [],
+      failures: [],
+      completion: null,
+      summary: "rules: 1 entries from scripts, 0 denials | agent: 1 rejects, 0 tool errors, 0 max_turns, 0 loops",
+    },
+  },
+  {
+    run_id: "7a1e9c0ff3b2d511", status: "running", ago: "just now", limits: { usd: 5, steps: 10 }, events: BASE.slice(0, 11),
+    audit: {
+      clean: false,
+      repeated: [],
+      failures: ["seq 8: board.reject output line by researcher: missing field `source`"],
+      completion: "incomplete: no run.end (crashed, or still running)",
+      summary: "rules: 0 entries from scripts, 0 denials | agent: 1 rejects, 0 tool errors, 0 max_turns, 0 loops",
+    },
+  },
+  {
+    run_id: "bddb82a198ea19cd", status: "budget", ago: "18m ago", resumed_from: "7a1e9c0ff3b2d511", fork_seq: 11, limits: { usd: 0.0012, steps: 10 }, events: withEnd("budget"),
+    audit: {
+      clean: false,
+      repeated: ['tool.call search {"q":"rust performance benchmarks"} x2 by researcher (1 after resume)'],
+      failures: [],
+      completion: "incomplete: budget (budget: $0.0011 spent + $0.0004 worst case for the next call > $0.00 limit)",
+      summary: "rules: 0 entries from scripts, 0 denials | agent: 1 rejects, 0 tool errors, 0 max_turns, 0 loops",
+    },
+  },
+  {
+    run_id: "4418c2a0e9d7f663", status: "error", ago: "1h ago", replay_of: "192596d0d0f42b40", limits: { usd: 5, steps: 10 },
+    events: withEnd("error", "script failed").map((e) => e.seq === 12 ? { ...e, kind: "script.error", payload: { line: 7, message: "ReferenceError: src is not defined" } } : e),
+    audit: {
+      clean: false,
+      repeated: [],
+      failures: ["seq 12: script.error by researcher: ReferenceError: src is not defined"],
+      completion: "incomplete: error (script failed)",
+      summary: "rules: 0 entries from scripts, 0 denials | agent: 1 rejects, 0 tool errors, 0 max_turns, 0 loops",
+    },
+  },
 ];
 
 // ---------- State ----------
 let current = RUNS[0];
+let diffTargetId = "";
 const hiddenKinds = new Set();
 let query = "";
 
@@ -421,9 +472,9 @@ function renderRuns() {
     const meta = el("span", "run-meta");
     meta.append(el("span", "", r.status), el("span", "", "·"), el("span", "", r.ago));
     if (r.replay_of) meta.append(el("span", "tag", "replay"));
-    if (r.resumed_from) meta.append(el("span", "tag", "resume"));
+    if (r.resumed_from) meta.append(el("span", "tag", r.fork_seq != null ? "fork #" + r.fork_seq : "resume"));
     b.append(led, el("span", "run-id", r.run_id), meta);
-    b.onclick = () => { current = r; document.body.classList.remove("nav-open"); render(); };
+    b.onclick = () => { current = r; diffTargetId = ""; document.body.classList.remove("nav-open"); render(); };
     li.append(b);
     return li;
   }));
@@ -556,10 +607,109 @@ function renderHeader() {
   badge.style.setProperty("--c", statusColor(current.status));
   badge.querySelector(".led").style.setProperty("--c", statusColor(current.status));
   badge.querySelector(".led").classList.toggle("live", current.status === "running");
-  badge.lastElementChild.textContent = current.status + (current.replay_of ? " · replay" : current.resumed_from ? " · resume" : "");
+  badge.lastElementChild.textContent = current.status + (current.replay_of ? " · replay" : current.resumed_from ? (current.fork_seq != null ? " · fork #" + current.fork_seq : " · resume") : "");
+  renderDiffSelect();
 }
 
-function render() { renderRuns(); renderHeader(); renderStats(); renderFilters(); renderEvents(); }
+function renderDiffSelect() {
+  const sel = $("diff-select");
+  const opts = [el("option", "", "Compare run…")];
+  opts[0].value = "";
+  for (const r of RUNS) {
+    if (r.run_id === current.run_id) continue;
+    const o = el("option", "", r.run_id + " (" + r.status + ")");
+    o.value = r.run_id;
+    if (r.run_id === diffTargetId) o.selected = true;
+    opts.push(o);
+  }
+  sel.replaceChildren(...opts);
+  sel.hidden = opts.length <= 1;
+}
+
+function computeMockDiff(oldRun, newRun) {
+  const a = oldRun.events, b = newRun.events;
+  let shared = 0;
+  while (shared < a.length && shared < b.length && a[shared].kind === b[shared].kind && JSON.stringify(a[shared].payload) === JSON.stringify(b[shared].payload)) shared++;
+  const identical = shared === a.length && shared === b.length;
+  const tok = (evs) => evs.filter((e) => e.kind === "model.call").reduce((acc, e) => {
+    const u = e.payload.response?.usage || {};
+    acc.input += u.input_tokens || 0; acc.output += u.output_tokens || 0; return acc;
+  }, { input: 0, output: 0 });
+  const cost = (evs) => evs.filter((e) => e.kind === "cost").reduce((_, e) => Number(e.payload.total), 0);
+  const fmtB = (evs) => evs.filter((e) => e.kind === "board.write").map((e) => `${e.payload.kind} by ${e.agent} ${JSON.stringify(e.payload.data)}`);
+  const fmtE = (evs) => evs.filter((e) => e.kind === "model.call" || e.kind === "tool.call" || e.kind === "script.error").map((e) => `${e.kind} by ${e.agent}`);
+  const diffLines = (xs, ys) => [...xs.filter((x) => !ys.includes(x)).map((x) => "- " + x), ...ys.filter((y) => !xs.includes(y)).map((y) => "+ " + y)];
+  return {
+    new_run_id: newRun.run_id, identical, shared_prefix_events: shared,
+    first_diverged_seq: identical ? null : shared + 1,
+    cost_delta_usd: cost(b) - cost(a), old_tokens: tok(a), new_tokens: tok(b),
+    board_changes: diffLines(fmtB(a), fmtB(b)), effect_changes: diffLines(fmtE(a), fmtE(b)),
+  };
+}
+
+function renderDiff() {
+  const box = $("diff");
+  const other = RUNS.find((r) => r.run_id === diffTargetId);
+  if (!other) { box.hidden = true; box.replaceChildren(); return; }
+  box.hidden = false;
+  const d = computeMockDiff(current, other);
+  const head = el("div", "audit-head");
+  head.append(el("h2", "", "Diff vs " + d.new_run_id));
+  const pill = el("span", "badge", d.identical ? "identical" : "diverged #" + d.first_diverged_seq);
+  pill.style.setProperty("--c", d.identical ? "var(--ok)" : "var(--warn)");
+  const summary = `shared ${d.shared_prefix_events} ev | cost ${(d.cost_delta_usd >= 0 ? "+" : "")}$${d.cost_delta_usd.toFixed(4)} | in ${d.old_tokens.input}->${d.new_tokens.input} out ${d.old_tokens.output}->${d.new_tokens.output}`;
+  head.append(pill, el("span", "audit-summary", summary));
+  const nodes = [head];
+  const group = (title, items) => {
+    if (!items || !items.length) return;
+    const g = el("div", "audit-group");
+    g.append(el("div", "audit-group-title", title));
+    const ul = el("ul", "audit-list");
+    for (const text of items) {
+      const li = el("li", "audit-item", text);
+      li.style.setProperty("--k", text.startsWith("+") ? "var(--ok)" : "var(--bad)");
+      ul.append(li);
+    }
+    g.append(ul);
+    nodes.push(g);
+  };
+  group("Board changes", d.board_changes);
+  group("Effect changes", d.effect_changes);
+  box.replaceChildren(...nodes);
+}
+
+// ---------- Audit ----------
+function renderAudit() {
+  const box = $("audit");
+  const a = current?.audit;
+  if (!a) { box.hidden = true; box.replaceChildren(); return; }
+  box.hidden = false;
+  const head = el("div", "audit-head");
+  head.append(el("h2", "", "Audit"));
+  const pill = el("span", "badge", a.clean ? "clean" : "findings");
+  pill.style.setProperty("--c", a.clean ? "var(--ok)" : "var(--bad)");
+  head.append(pill, el("span", "audit-summary", a.summary || ""));
+  const nodes = [head];
+  const group = (title, items, color) => {
+    if (!items || !items.length) return;
+    const g = el("div", "audit-group");
+    g.append(el("div", "audit-group-title", title));
+    const ul = el("ul", "audit-list");
+    for (const text of items) {
+      const li = el("li", "audit-item", text);
+      li.style.setProperty("--k", color);
+      ul.append(li);
+    }
+    g.append(ul);
+    nodes.push(g);
+  };
+  if (a.completion) group("Completion", [a.completion], "var(--warn)");
+  group("Unresolved failures", a.failures, "var(--bad)");
+  group("Repeated work", a.repeated, "var(--info)");
+  box.replaceChildren(...nodes);
+}
+
+function render() { renderRuns(); renderHeader(); renderStats(); renderAudit(); renderDiff(); renderFilters(); renderEvents(); }
 
 // ---------- Misc interactions ----------
 async function copyText(text, btn) {
@@ -568,6 +718,7 @@ async function copyText(text, btn) {
   const prev = lbl.textContent; lbl.textContent = "Copied"; setTimeout(() => (lbl.textContent = prev), 1200);
 }
 $("copy-id").onclick = () => copyText(current.run_id, $("copy-id"));
+$("diff-select").onchange = (ev) => { diffTargetId = ev.target.value; renderDiff(); };
 $("run-search").oninput = renderRuns;
 $("ev-search").oninput = (ev) => { query = ev.target.value.trim().toLowerCase(); applyFilters(); };
 document.addEventListener("keydown", (ev) => {

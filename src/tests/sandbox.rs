@@ -9,6 +9,55 @@ fn sh(s: &str) -> Vec<String> {
 fn sbpl_quote_escapes_quotes_and_rejects_control_chars() {
     assert_eq!(sbpl_quote(Path::new("/tmp/a \"b\"\\c")).unwrap(), "\"/tmp/a \\\"b\\\"\\\\c\"");
     assert!(sbpl_quote(Path::new("/tmp/bad\nline")).is_err());
+
+    let dir = tempfile::tempdir().unwrap();
+    let off = SandboxCfg { fs: SandboxFs::Off, net: SandboxNet::Allow, ..Default::default() };
+    let prof_off = seatbelt_profile(dir.path(), &off).unwrap();
+    assert!(prof_off.contains("(allow file-write*)") && prof_off.contains("(allow network*)"));
+
+    let ws = SandboxCfg {
+        fs: SandboxFs::WorkspaceWrite,
+        net: SandboxNet::Deny,
+        writable: vec![PathBuf::from("nonexistent_subdir/nested")],
+        ..Default::default()
+    };
+    let prof_ws = seatbelt_profile(dir.path(), &ws).unwrap();
+    assert!(prof_ws.contains("nonexistent_subdir/nested") && !prof_ws.contains("(allow network*)"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_apply_landlock_and_seccomp_in_subprocess() {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    if std::env::var_os("SLATERUN_SANDBOX_CHILD").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "sandbox::tests::linux_apply_landlock_and_seccomp_in_subprocess", "--nocapture"])
+            .env("SLATERUN_SANDBOX_CHILD", "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "sandbox child failed: {status}");
+        return;
+    }
+
+    let ws = tempfile::tempdir().unwrap();
+    let target_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+    let _ = std::fs::create_dir_all(&target_dir);
+    let root = CString::new("/").unwrap();
+    let mut writable = vec![
+        CString::new(ws.path().as_os_str().as_bytes()).unwrap(),
+        CString::new(target_dir.as_os_str().as_bytes()).unwrap(),
+    ];
+    if Path::new("/dev/null").exists() {
+        writable.push(CString::new("/dev/null").unwrap());
+    }
+
+    unsafe { linux::apply(&root, &writable, SandboxFs::WorkspaceWrite, SandboxNet::Deny) }.unwrap();
+    let denied_file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).open("/etc/slaterun_denied_test");
+    assert!(denied_file.is_err(), "Landlock should block writing to /etc");
+    let sock = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
+    assert!(sock < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EACCES));
 }
 
 #[tokio::test]

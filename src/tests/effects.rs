@@ -106,3 +106,26 @@ async fn resume_runs_mcp_list_live_and_checks_it_against_the_record() {
         .unwrap_err();
     assert!(err.to_string().contains("MCP server changed"), "{err}");
 }
+
+#[tokio::test]
+async fn tools_recorded_runs_models_live_and_serves_recorded_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = Log::open(&dir.path().join("t.db")).unwrap();
+    let r1 = log.start_run("c", None).unwrap();
+    let mut live = Effects::new(Mode::Live);
+    live.run(&log, &r1, "tool.call", Some("a"), json!({"tool": "search"}), || ok(json!({"output": "cached"}))).await.unwrap();
+    live.run(&log, &r1, "script.run", Some("v"), json!({"in": 1}), || ok(json!({"output": "s-cached"}))).await.unwrap();
+    let rec = Recorded::from_events(&log.events(&r1, 0).unwrap());
+
+    let r2 = log.start_run("c", None).unwrap();
+    let mut tr = Effects::new(Mode::ToolsRecorded(rec));
+    let (_, m) = tr.run(&log, &r2, "model.call", Some("a"), json!({"m": 1}), || ok(json!({"live": true}))).await.unwrap();
+    assert_eq!(m, json!({"live": true}));
+    let (_, t) = tr.run(&log, &r2, "tool.call", Some("a"), json!({"tool": "search"}), never).await.unwrap();
+    assert_eq!(t, json!({"output": "cached"}));
+    // Matching script input uses recorded result; changed script input runs live.
+    let (_, s1) = tr.run(&log, &r2, "script.run", Some("v"), json!({"in": 1}), never).await.unwrap();
+    assert_eq!(s1, json!({"output": "s-cached"}));
+    let (_, s2) = tr.run(&log, &r2, "script.run", Some("v"), json!({"in": 2}), || ok(json!({"output": "s-live"}))).await.unwrap();
+    assert_eq!(s2, json!({"output": "s-live"}));
+}

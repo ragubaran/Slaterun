@@ -20,6 +20,7 @@ pub fn app(log: Log) -> Router {
         .route("/api/runs/{id}/events", get(events))
         .route("/api/runs/{id}/budget", get(budget))
         .route("/api/runs/{id}/audit", get(audit))
+        .route("/api/runs/{id}/diff/{other}", get(diff_runs))
         .route("/api/runs/{id}/stream", get(stream))
         .with_state(Arc::new(Mutex::new(log)))
 }
@@ -78,6 +79,16 @@ async fn audit(State(log): State<Shared>, Path(id): Path<String>) -> Response {
             })
         })),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
+    }
+}
+
+/// Diff report comparing `id` (old) against `other` (new).
+async fn diff_runs(State(log): State<Shared>, Path((id, other)): Path<(String, String)>) -> Response {
+    let guard = log.lock().expect("log lock");
+    match (guard.run(&id), guard.run(&other)) {
+        (Ok(Some(_)), Ok(Some(_))) => json_or_500(crate::diff::diff_runs(&guard, &id, &other)),
+        (Ok(None), _) | (_, Ok(None)) => StatusCode::NOT_FOUND.into_response(),
+        (Err(e), _) | (_, Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
     }
 }
 

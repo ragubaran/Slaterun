@@ -199,7 +199,7 @@ fn build_os_command(program: &str, args: &[String], _cwd: &Path, sb: &SandboxCfg
 }
 
 #[cfg(target_os = "linux")]
-mod linux {
+pub(crate) mod linux {
     use crate::config::{SandboxFs, SandboxNet};
     use std::ffi::CString;
     use std::io;

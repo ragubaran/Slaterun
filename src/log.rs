@@ -1,13 +1,13 @@
 use crate::canon::{canonical, hash_hex};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Event {
     pub seq: i64,
     pub id: String,
@@ -26,6 +26,7 @@ pub struct RunInfo {
     pub status: String,
     pub head: Option<String>,
     pub resumed_from: Option<String>,
+    pub fork_seq: Option<i64>,
 }
 
 pub struct Log {
@@ -78,36 +79,60 @@ fn run_info(r: &rusqlite::Row) -> rusqlite::Result<RunInfo> {
         status: r.get(3)?,
         head: r.get(4)?,
         resumed_from: r.get(5)?,
+        fork_seq: r.get(6)?,
     })
 }
 
 impl Log {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path).with_context(|| format!("open {}", path.display()))?;
+        Self::init(conn)
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory().context("open in-memory log")?;
+        Self::init(conn)
+    }
+
+    fn init(conn: Connection) -> Result<Self> {
         conn.execute_batch(SCHEMA).context("create schema")?;
-        // Added after v0; databases created by v0 lack it.
+        // Added after v0; databases created by v0 lack these columns.
         if conn.prepare("SELECT resumed_from FROM runs LIMIT 0").is_err() {
             conn.execute("ALTER TABLE runs ADD COLUMN resumed_from TEXT", []).context("add runs.resumed_from")?;
+        }
+        if conn.prepare("SELECT fork_seq FROM runs LIMIT 0").is_err() {
+            conn.execute("ALTER TABLE runs ADD COLUMN fork_seq INTEGER", []).context("add runs.fork_seq")?;
         }
         Ok(Self { conn })
     }
 
     pub fn start_run(&self, config_text: &str, replay_of: Option<&str>) -> Result<String> {
-        self.insert_run(config_text, replay_of, None)
+        self.insert_run(config_text, replay_of, None, None)
     }
 
-    /// A new run that continues `from` (see `scheduler::resume`).
+    /// A new run that continues `from` from its end (see `scheduler::resume`).
     pub fn start_resumed_run(&self, config_text: &str, from: &str) -> Result<String> {
-        self.insert_run(config_text, None, Some(from))
+        self.insert_run(config_text, None, Some(from), None)
     }
 
-    fn insert_run(&self, config_text: &str, replay_of: Option<&str>, resumed_from: Option<&str>) -> Result<String> {
+    /// A new run forked from `from` at event sequence `at_seq` (see `scheduler::fork`).
+    pub fn start_forked_run(&self, config_text: &str, from: &str, at_seq: i64) -> Result<String> {
+        self.insert_run(config_text, None, Some(from), Some(at_seq))
+    }
+
+    fn insert_run(
+        &self,
+        config_text: &str,
+        replay_of: Option<&str>,
+        resumed_from: Option<&str>,
+        fork_seq: Option<i64>,
+    ) -> Result<String> {
         let started = now_ms();
         let nonce = format!("{started}:{}:{}", std::process::id(), RUN_COUNTER.fetch_add(1, Ordering::Relaxed));
         let run_id = hash_hex(&[config_text.as_bytes(), nonce.as_bytes()])[..16].to_string();
         self.conn.execute(
-            "INSERT INTO runs (run_id, started_ms, config, replay_of, resumed_from) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![run_id, started, config_text, replay_of, resumed_from],
+            "INSERT INTO runs (run_id, started_ms, config, replay_of, resumed_from, fork_seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![run_id, started, config_text, replay_of, resumed_from, fork_seq],
         )?;
         Ok(run_id)
     }
@@ -166,18 +191,18 @@ impl Log {
         let found = self
             .conn
             .query_row(
-                "SELECT run_id, started_ms, replay_of, status, head, resumed_from, config FROM runs WHERE run_id = ?1",
+                "SELECT run_id, started_ms, replay_of, status, head, resumed_from, fork_seq, config FROM runs WHERE run_id = ?1",
                 [run_id],
-                |r| Ok((run_info(r)?, r.get::<_, String>(6)?)),
+                |r| Ok((run_info(r)?, r.get::<_, String>(7)?)),
             )
             .optional()?;
         Ok(found)
     }
 
     pub fn runs(&self) -> Result<Vec<RunInfo>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT run_id, started_ms, replay_of, status, head, resumed_from FROM runs ORDER BY started_ms DESC, run_id")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT run_id, started_ms, replay_of, status, head, resumed_from, fork_seq FROM runs ORDER BY started_ms DESC, run_id",
+        )?;
         let rows = stmt.query_map([], run_info)?;
         let runs = rows.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(runs)

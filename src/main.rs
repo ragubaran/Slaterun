@@ -1,8 +1,8 @@
-use slaterun::effects::Mode;
-use slaterun::log::Log;
-use slaterun::{audit, check, config, scheduler, ui};
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use slaterun::effects::Mode;
+use slaterun::log::Log;
+use slaterun::{audit, check, config, diff, scheduler, testing, ui};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -20,12 +20,42 @@ struct Cli {
 enum Cmd {
     /// Validate a config and print its trigger table
     Check { file: PathBuf },
-    /// Run a config live
-    Run { file: PathBuf },
+    /// Run a config live (or with `--tools-recorded <run-id>` serving recorded tool/MCP results)
+    Run {
+        file: PathBuf,
+        /// Serve recorded `tool.call` and `mcp.list` outputs from an existing run
+        #[arg(long = "tools-recorded")]
+        tools_recorded: Option<String>,
+    },
     /// Replay a recorded run without calling anything outside
     Replay { run_id: String },
     /// Continue a stopped or crashed run: serve its recorded effects, then go live
     Resume { run_id: String, file: PathBuf },
+    /// Branch a recorded run at event sequence `--at <seq>` and continue live
+    Fork {
+        run_id: String,
+        #[arg(long)]
+        at: i64,
+        file: PathBuf,
+    },
+    /// Compare two runs: shared hash prefix, board/effect changes, tokens, cost and duration
+    Diff {
+        old_run_id: String,
+        new_run_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Freeze runs into CI fixtures (`test add`) or run the fixture suite (`test` / `test run`)
+    Test {
+        #[command(subcommand)]
+        action: Option<TestCmd>,
+        #[arg(long, default_value = "tests/slaterun")]
+        dir: PathBuf,
+        #[arg(long = "tools-recorded")]
+        tools_recorded: Option<PathBuf>,
+        #[arg(long)]
+        allow_unverified: bool,
+    },
     /// Check a run for repeated work, unresolved failures and an unverified finish
     Audit { run_id: String },
     /// List runs
@@ -36,6 +66,27 @@ enum Cmd {
     Ui {
         #[arg(long, default_value_t = 7878)]
         port: u16,
+    },
+}
+
+#[derive(Subcommand)]
+enum TestCmd {
+    /// Export a recorded run into `<dir>/<name>.json` for offline CI regression testing
+    Add {
+        run_id: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, default_value = "tests/slaterun")]
+        dir: PathBuf,
+    },
+    /// Replay and audit every `.json` fixture in `<dir>`
+    Run {
+        #[arg(long, default_value = "tests/slaterun")]
+        dir: PathBuf,
+        #[arg(long = "tools-recorded")]
+        tools_recorded: Option<PathBuf>,
+        #[arg(long)]
+        allow_unverified: bool,
     },
 }
 
@@ -64,13 +115,16 @@ async fn real_main(cli: Cli) -> Result<ExitCode> {
             println!("sandbox: fs={}, net={}", cfg.sandbox.fs, cfg.sandbox.net);
             Ok(ExitCode::SUCCESS)
         }
-        Cmd::Run { file } => {
+        Cmd::Run { file, tools_recorded } => {
             let (cfg, text) = config::load(&file)?;
             for w in check::check(&cfg).warnings {
                 eprintln!("warning: {w}");
             }
             let log = Log::open(&cli.db)?;
-            let out = scheduler::run(&cfg, &text, &log, Mode::Live, None).await?;
+            let out = match tools_recorded {
+                Some(from) => scheduler::run_tools_recorded(&log, &from, &cfg, &text).await?,
+                None => scheduler::run(&cfg, &text, &log, Mode::Live, None).await?,
+            };
             println!("run {}: {}", out.run_id, out.status);
             let ok = matches!(out.status.as_str(), "done" | "quiet");
             Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
@@ -86,6 +140,37 @@ async fn real_main(cli: Cli) -> Result<ExitCode> {
             let ok = matches!(out.status.as_str(), "done" | "quiet");
             Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
+        Cmd::Fork { run_id, at, file } => {
+            let (cfg, text) = config::load(&file)?;
+            for w in check::check(&cfg).warnings {
+                eprintln!("warning: {w}");
+            }
+            let log = Log::open(&cli.db)?;
+            let out = scheduler::fork(&log, &run_id, at, &cfg, &text).await?;
+            println!("run {}: {} (forked from {run_id}@#{at})", out.run_id, out.status);
+            let ok = matches!(out.status.as_str(), "done" | "quiet");
+            Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+        }
+        Cmd::Diff { old_run_id, new_run_id, json } => {
+            let report = diff::diff_runs(&Log::open(&cli.db)?, &old_run_id, &new_run_id)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{}", diff::format_report(&report));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Test { action, dir, tools_recorded, allow_unverified } => match action {
+            Some(TestCmd::Add { run_id, name, dir }) => {
+                let path = testing::add_fixture(&Log::open(&cli.db)?, &run_id, &dir, name.as_deref())?;
+                println!("saved fixture {}", path.display());
+                Ok(ExitCode::SUCCESS)
+            }
+            Some(TestCmd::Run { dir, tools_recorded, allow_unverified }) => {
+                run_test_cli(&dir, tools_recorded.as_deref(), allow_unverified).await
+            }
+            None => run_test_cli(&dir, tools_recorded.as_deref(), allow_unverified).await,
+        },
         Cmd::Replay { run_id } => {
             let log = Log::open(&cli.db)?;
             let (out, identical) = scheduler::replay(&log, &run_id).await?;
@@ -119,12 +204,13 @@ async fn real_main(cli: Cli) -> Result<ExitCode> {
         }
         Cmd::Runs => {
             for r in Log::open(&cli.db)?.runs()? {
-                let replay = match (r.replay_of, r.resumed_from) {
-                    (Some(o), _) => format!("  replay of {o}"),
-                    (_, Some(o)) => format!("  resumed from {o}"),
+                let lineage = match (r.replay_of, r.resumed_from, r.fork_seq) {
+                    (Some(o), _, _) => format!("  replay of {o}"),
+                    (_, Some(o), Some(at)) => format!("  forked from {o}@#{at}"),
+                    (_, Some(o), None) => format!("  resumed from {o}"),
                     _ => String::new(),
                 };
-                println!("{}  {:<8}  {}{replay}", r.run_id, r.status, r.started_ms);
+                println!("{}  {:<8}  {}{lineage}", r.run_id, r.status, r.started_ms);
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -140,6 +226,24 @@ async fn real_main(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+async fn run_test_cli(
+    dir: &std::path::Path,
+    tools_recorded: Option<&std::path::Path>,
+    allow_unverified: bool,
+) -> Result<ExitCode> {
+    let results = testing::run_suite(dir, tools_recorded, allow_unverified).await?;
+    let mut passed = 0usize;
+    for r in &results {
+        let tag = if r.passed { "PASS" } else { "FAIL" };
+        println!("{tag} {}: {}", r.name, r.detail);
+        if r.passed {
+            passed += 1;
+        }
+    }
+    println!("{passed}/{} fixtures passed", results.len());
+    Ok(if passed == results.len() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
 #[cfg(test)]

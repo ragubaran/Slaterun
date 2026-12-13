@@ -297,9 +297,12 @@ Anthropic replies carry a unique ID, so repeated model calls only trip the check
 | Command | Effect | Exit code |
 |---|---|---|
 | `slaterun check <file>` | validate and print the trigger table and warnings | 0, or 1 on config errors |
-| `slaterun run <file>` | live run; prints `run <id>: <status>` | 0 for `done`/`quiet`, 1 otherwise |
+| `slaterun run <file> [--tools-recorded <run>]` | live run (or live models with recorded tool/MCP results); prints `run <id>: <status>` | 0 for `done`/`quiet`, 1 otherwise |
 | `slaterun replay <run>` | replay; prints `identical` or `diverged` with both heads | 0 if identical, 1 otherwise |
 | `slaterun resume <run> <file>` | continue a stopped or crashed run (§7); prints `run <id>: <status> (resumed from <run>)` | 0 for `done`/`quiet`, 1 otherwise |
+| `slaterun fork <run> --at <seq> <file>` | branch from event `#seq` (`0..=last_seq`): replay prefix effects, then go live | 0 for `done`/`quiet`, 1 otherwise |
+| `slaterun diff <old> <new> [--json]` | compare shared hash prefix, board/effect LCS changes, tokens, cost and duration | 0 |
+| `slaterun test [add <run> \| run]` | export recorded run fixtures (`tests/slaterun/*.json`) or replay & audit them offline (or with `--tools-recorded <file>`) | 0 if all pass, 1 on any failure |
 | `slaterun audit <run>` | read-only check of one run's log (§17); prints three groups and a rules-vs-agent footer | 0 if clean, 1 on an unresolved failure or an incomplete or unverified finish |
 | `slaterun runs` | list runs, marking `replay of` and `resumed from` | 0 |
 | `slaterun show <run>` | print events, one line each | 0 |
@@ -315,6 +318,7 @@ All commands take `--db <path>`, default `slaterun.db` in the current directory.
   - `GET /api/runs/{id}/stream` (SSE; polls the database by `seq` every 200 ms; each message is a JSON array of new events)
   - `GET /api/runs/{id}/budget` → `{usd, steps}`, the run's configured budget limits (either may be `null`), parsed from its stored config text.
   - `GET /api/runs/{id}/audit` → `{clean, repeated, failures, completion, summary}`, the read-only audit report (§17) rendered in an Audit card above Events.
+  - `GET /api/runs/{id}/diff/{other}` → `DiffReport` comparing shared prefix, board/effect changes, tokens, cost and duration, rendered in a Diff card via the topbar "Compare run…" selector.
 - **Rendering:**
   - Sidebar: a searchable run list (filters client-side on run ID and status), each row with a status LED (pulsing while `running`; `interrupted` shares the stopped color), relative time from `started_ms`, and a `replay` tag when `replay_of` is set or a `resume` tag when `resumed_from` is set.
   - Overview: four stat cards — Cost (vs. `budget.usd`), Steps (vs. `budget.steps`, from `wake` events), Duration (last event's `ts_ms` minus the first), Agents (distinct non-`run` agents seen). A card's ratio bar only appears when that budget limit is set.
