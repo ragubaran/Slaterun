@@ -24,6 +24,13 @@ Slaterun puts monitoring inside the runtime. The data that drives the run is the
 | Retention and cost | LangSmith keeps base traces 14 days and bills per trace. Sim keeps 7 days | Local, kept until you delete it, free |
 | License | LangSmith closed, n8n not OSI, Phoenix ELv2, docker-agent built around Docker | Apache-2.0, no Docker, no GPL/LGPL dependencies |
 
+## Frameworks, harnesses and Slaterun
+A framework gives you parts to assemble (LangGraph, CrewAI, Mastra). A harness gives you a working agent to configure (Deep Agents, Claude Code): a packaged loop with file tools, context offloading and subagents. Slaterun is neither. It is the outer workflow that keeps the receipts:
+- **Rules outside the model.** A script participant, not a model, can decide when a run is done. `slaterun check` warns when a model can end the run alone. See `examples/verified-answer.yaml`.
+- **State outside the chat.** Progress lives on the board and in the hash-chained log, not in a conversation summary.
+- **Resume and audit.** `slaterun resume` continues an interrupted run from its recorded effects. `slaterun audit` reports repeated work, unresolved failures and unverified finishes from the log.
+- **Harnesses inside.** A harness can already run as a script participant. Recording its inner steps and capping its spend is planned (see [proposal-feature.md](proposal-feature.md) F6).
+
 ## Same as everyone
 These are table stakes, not differentiators: YAML agents, MCP tools, multiple model providers, OTel export, tool approvals.
 

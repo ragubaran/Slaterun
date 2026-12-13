@@ -40,7 +40,7 @@ Ordered by expected saving.
 4. **Board views (`reads`).** Each agent sees only the entry kinds it needs, not the whole board, so prompts stay small as the board grows.
 4. **Compaction instead of a sliding window.**
    - A sliding window changes the prompt prefix on every step and destroys the cache.
-   - A one-time summary breaks the prefix once.
+   - Collapsing old entries into an index, a whole block at a time, breaks the prefix once per block. Collapsed entries stay one `read_entry` call away, so nothing is lost to a summary.
 5. **Per-agent model and effort.** Simple agents run on a small model or at low effort. Only agents that need it get the expensive setting.
 6. **Tool result cache and single-flight.** Read-only tools are cached within a run, and identical in-flight calls are merged into one. This means fewer external calls and fewer rate-limit hits.
 7. **Budget `downgrade`.**

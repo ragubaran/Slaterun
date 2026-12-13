@@ -1,7 +1,7 @@
 use crate::board::{self, Board, Entry, schema_for};
 use crate::budget::Budget;
 use crate::canon::canonical;
-use crate::config::{AgentCfg, Config};
+use crate::config::{AgentCfg, Config, ViewCfg};
 use crate::effects::Effects;
 use crate::log::Log;
 use crate::loops::LoopDetector;
@@ -11,6 +11,7 @@ use crate::script::run_cmd;
 use crate::tools::AgentTools;
 use anyhow::Result;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 /// Everything one run needs. Refs are shared; owned fields are the run's mutable state.
 pub struct Ctx<'a> {
@@ -55,13 +56,64 @@ pub fn board_view(board: &Board, agent: &AgentCfg, trigger: &Entry) -> Vec<Entry
     board.view(&kinds).into_iter().cloned().collect()
 }
 
-pub fn render_view(view: &[Entry], trigger: &Entry) -> String {
+pub fn render_view(view: &[Entry], trigger: &Entry, limit: Option<&ViewCfg>) -> String {
     let mut s = String::from("Board (oldest first):\n");
+    let collapse_count = match limit {
+        Some(v) => {
+            let unpinned = view.iter().filter(|e| !v.pin.contains(&e.kind)).count();
+            if unpinned > v.max {
+                let block = (v.max / 2).max(1);
+                (unpinned - v.max).div_ceil(block) * block
+            } else {
+                0
+            }
+        }
+        None => 0,
+    };
+    let mut remaining_to_collapse = collapse_count;
+    let mut stretch: Vec<&Entry> = Vec::new();
+    let flush_stretch = |s: &mut String, stretch: &mut Vec<&Entry>| {
+        if stretch.is_empty() {
+            return;
+        }
+        let first = stretch[0].n;
+        let last = stretch[stretch.len() - 1].n;
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for e in stretch.iter() {
+            *counts.entry(e.kind.as_str()).or_default() += 1;
+        }
+        let kinds = counts.into_iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", ");
+        let range = if first == last { format!("#{first}") } else { format!("#{first}-#{last}") };
+        s.push_str(&format!("[{range} collapsed: {kinds}. Call read_entry to see one.]\n"));
+        stretch.clear();
+    };
     for e in view {
-        s.push_str(&format!("[#{} {} by {}] {}\n", e.n, e.kind, e.by, canonical(&e.data)));
+        let pinned = limit.is_some_and(|v| v.pin.contains(&e.kind));
+        if !pinned && remaining_to_collapse > 0 {
+            stretch.push(e);
+            remaining_to_collapse -= 1;
+        } else {
+            flush_stretch(&mut s, &mut stretch);
+            s.push_str(&format!("[#{} {} by {}] {}\n", e.n, e.kind, e.by, canonical(&e.data)));
+        }
     }
+    flush_stretch(&mut s, &mut stretch);
     s.push_str(&format!("\nYou were woken by entry #{}.", trigger.n));
     s
+}
+
+/// Deterministic `read_entry {n}` tool for agents with `view.max`: returns one readable entry.
+pub fn read_entry(board: &Board, agent: &AgentCfg, trigger: &Entry, args: &Value) -> (String, bool) {
+    let Some(n) = args["n"].as_u64().filter(|&n| n > 0) else {
+        return ("invalid entry number `n`".into(), true);
+    };
+    let Some(entry) = board.get(n) else {
+        return (format!("entry #{n} not found"), true);
+    };
+    if !agent.reads.contains(&entry.kind) && entry.kind != trigger.kind {
+        return (format!("you may not read kind `{}`", entry.kind), true);
+    }
+    (format!("[#{} {} by {}] {}", entry.n, entry.kind, entry.by, canonical(&entry.data)), false)
 }
 
 /// Validates and writes one entry; a rejection is recorded and returned as an error result.
@@ -93,7 +145,7 @@ pub async fn model_step(
     let (provider, model_id) = providers.get(model)?;
     let price = cfg.models.get(model);
     let system = system_prompt(cfg, agent);
-    let mut msgs = vec![Msg::User(render_view(&board_view(&ctx.board, agent, trigger), trigger))];
+    let mut msgs = vec![Msg::User(render_view(&board_view(&ctx.board, agent, trigger), trigger, agent.view.as_ref()))];
     for _ in 0..agent.max_turns {
         let req = Request {
             model: model_id,
@@ -125,6 +177,8 @@ pub async fn model_step(
         for call in &reply.calls {
             let (output, is_error) = if call.name == "post" {
                 post(ctx, name, agent, &call.args)?
+            } else if call.name == "read_entry" && agent.view.is_some() {
+                read_entry(&ctx.board, agent, trigger, &call.args)
             } else {
                 let base = cfg.base_dir.as_path();
                 let (n, a) = (&call.name, &call.args);
@@ -150,12 +204,12 @@ pub async fn script_step(ctx: &mut Ctx<'_>, name: &str, agent: &AgentCfg, trigge
     let cmd: &[String] = agent.run.as_deref().unwrap_or_default();
     let input = json!({"trigger": trigger, "board": board_view(&ctx.board, agent, trigger)});
     let stdin = canonical(&input);
-    let (base, timeout) = (cfg.base_dir.as_path(), agent.timeout_secs);
+    let (base, timeout, sb) = (cfg.base_dir.as_path(), agent.timeout_secs, cfg.sandbox_for(agent).clone());
     let request = json!({"run": cmd, "input": input});
     let (key, res) = ctx
         .effects
         .run(log, run_id, "script.run", Some(name), request, move || async move {
-            let (output, is_error) = run_cmd(cmd, base, Some(stdin), timeout).await;
+            let (output, is_error) = run_cmd(cmd, base, Some(stdin), timeout, &sb).await;
             Ok::<Value, anyhow::Error>(json!({"output": output, "is_error": is_error}))
         })
         .await?;
@@ -179,3 +233,7 @@ pub async fn script_step(ctx: &mut Ctx<'_>, name: &str, agent: &AgentCfg, trigge
     }
     Ok(StepEnd::Done)
 }
+
+#[cfg(test)]
+#[path = "tests/agent.rs"]
+mod tests;

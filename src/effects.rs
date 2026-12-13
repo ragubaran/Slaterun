@@ -9,6 +9,7 @@ use std::future::Future;
 #[derive(Debug, Default)]
 pub struct Recorded {
     by_key: HashMap<String, VecDeque<Value>>,
+    left: usize,
 }
 
 impl Recorded {
@@ -18,9 +19,20 @@ impl Recorded {
             let key = e.payload.get("effect_key").and_then(Value::as_str);
             if let (Some(key), Some(result)) = (key, e.payload.get("result")) {
                 rec.by_key.entry(key.to_string()).or_default().push_back(result.clone());
+                rec.left += 1;
             }
         }
         rec
+    }
+
+    fn pop(&mut self, kind: &str, key: &str) -> Result<Value> {
+        let result = self
+            .by_key
+            .get_mut(key)
+            .and_then(VecDeque::pop_front)
+            .ok_or_else(|| anyhow!("replay diverged: no recorded `{kind}` result for request {}", &key[..12]))?;
+        self.left -= 1;
+        Ok(result)
     }
 }
 
@@ -28,6 +40,8 @@ impl Recorded {
 pub enum Mode {
     Live,
     Replay(Recorded),
+    /// Serve every recorded result, in order, then run live.
+    Resume(Recorded),
 }
 
 pub fn effect_key(kind: &str, request: &Value) -> String {
@@ -62,11 +76,17 @@ impl Effects {
         let key = effect_key(kind, &request);
         let result = match &mut self.mode {
             Mode::Live => live().await?,
-            Mode::Replay(rec) => rec
-                .by_key
-                .get_mut(&key)
-                .and_then(VecDeque::pop_front)
-                .ok_or_else(|| anyhow!("replay diverged: no recorded `{kind}` result for request {}", &key[..12]))?,
+            Mode::Replay(rec) => rec.pop(kind, &key)?,
+            Mode::Resume(rec) if rec.left == 0 => live().await?,
+            // Replay never starts MCP servers, but the live part of a resume needs them.
+            Mode::Resume(rec) if kind == "mcp.list" => {
+                let fresh = live().await?;
+                if rec.pop(kind, &key)? != fresh {
+                    return Err(anyhow!("MCP server changed since the original run: its tool list differs ({kind})"));
+                }
+                fresh
+            }
+            Mode::Resume(rec) => rec.pop(kind, &key)?,
         };
         log.append(run_id, kind, agent, json!({"effect_key": key, "request": request, "result": result}))?;
         Ok((key, result))
@@ -74,44 +94,5 @@ impl Effects {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn live_records_and_replay_serves_in_order() {
-        let dir = tempfile::tempdir().unwrap();
-        let log = Log::open(&dir.path().join("t.db")).unwrap();
-        let r1 = log.start_run("c", None).unwrap();
-        let mut live = Effects::new(Mode::Live);
-        for n in [1, 2] {
-            let (_, v) = live
-                .run(&log, &r1, "tool.call", Some("a"), json!({"tool": "date"}), || async move {
-                    Ok::<Value, anyhow::Error>(json!({"n": n}))
-                })
-                .await
-                .unwrap();
-            assert_eq!(v, json!({"n": n}));
-        }
-        let rec = Recorded::from_events(&log.events(&r1, 0).unwrap());
-        let r2 = log.start_run("c", Some(r1.as_str())).unwrap();
-        let mut replay = Effects::new(Mode::Replay(rec));
-        for n in [1, 2] {
-            let (_, v) = replay
-                .run(&log, &r2, "tool.call", Some("a"), json!({"tool": "date"}), || async {
-                    Err::<Value, anyhow::Error>(anyhow!("replay must not run live effects"))
-                })
-                .await
-                .unwrap();
-            assert_eq!(v, json!({"n": n}));
-        }
-        let err = replay
-            .run(&log, &r2, "tool.call", Some("a"), json!({"tool": "date"}), || async {
-                Ok::<Value, anyhow::Error>(json!(null))
-            })
-            .await
-            .unwrap_err();
-        assert!(err.to_string().starts_with("replay diverged"), "{err}");
-        let head = |r: &str| log.run(r).unwrap().unwrap().0.head;
-        assert_eq!(head(r1.as_str()), head(r2.as_str()));
-    }
-}
+#[path = "tests/effects.rs"]
+mod tests;

@@ -40,6 +40,12 @@ functions:
     approve: auto                        # ask | auto | deny; default auto for functions
     timeout_secs: 30
 
+sandbox:                                 # optional; applies to shell, functions, scripts and MCP servers
+  fs: workspace-write                    # workspace-write (default) | read-only | off
+  net: deny                              # deny (default) | allow
+  env: []                                # extra env variable names forwarded to child processes
+  writable: []                           # extra writable directories/paths
+
 agents:
   researcher:
     model: anthropic/claude-sonnet-5-5
@@ -47,6 +53,8 @@ agents:
     on: question                         # wakes on each new `question` entry
     reads: [question, finding]
     writes: [finding]
+    view: { max: 40, pin: [question] }   # optional; collapses older unpinned entries in blocks of max/2
+    sandbox: { fs: workspace-write, net: allow, env: [SEARCH_API_KEY] }   # optional per-agent override
     toolsets:
       - { type: think }
       - { type: fs }                     # read_file (always allowed), write_file (approve applies)
@@ -103,9 +111,11 @@ Validation errors, reported all at once:
    - Otherwise, go back to 4.
 9. **Finish.** On any end, append `run.end {status, error}` and set `runs.status`. An `Err` (network failure after retries, replay divergence) ends the run with `error` and the message.
 
+**Interrupt.** Ctrl-C (SIGINT) at any point appends `run.stop {reason: "interrupted"}` and ends the run with `interrupted`. The step in flight is dropped, and its child process is killed with it. The signal handler is installed before the run starts, so there is no window where SIGINT kills the process unrecorded. A process killed outright (SIGKILL, power loss) still leaves its run `running`; `slaterun resume` handles both.
+
 **Statuses:**
 - Success: `done`, `quiet`.
-- Stopped: `budget`, `loop`.
+- Stopped: `budget`, `loop`, `interrupted`.
 - Failed: `error`.
 
 ## 4. Model step
@@ -183,6 +193,15 @@ Every event is appended to the run's chain:
   3. Run the same scheduler. Each effect pops the next recorded result for its key instead of acting.
   4. A missing result is an `Err` whose message starts with `replay diverged`.
 - **Result:** the replay run is new (`replay_of` set). The replay is **identical** when its head ID equals the original's.
+- **Resume mode** (`slaterun resume <run> <file>`): continues a stopped or crashed run in a new run (`resumed_from` set).
+  1. Build the same queues as replay, from the original run's events.
+  2. Run the scheduler with the config from `<file>`. Each effect pops its recorded result, exactly as in replay, until every recorded result has been served. From then on, effects run live.
+  3. A missing result before that point is a `replay diverged` error, so a changed config never mixes silently with recorded data. Raising `budget` or `loop_threshold` is fine because neither changes a request.
+  4. `mcp.list` always runs live, because the live part needs the MCP servers running. Its result must equal the recorded one, or the run fails with "MCP server changed since the original run".
+  5. Spend is rebuilt from the replayed cost settlements, so the budget covers the whole task across resumes.
+  - The config file is required: live effects resolve relative paths against its directory, which the stored config text does not record.
+  - Lineage is a `runs` column, not an event, so a resumed run replays as identical like any other.
+  - **Known risk:** an effect that ran but was not recorded before a crash (for example a `shell` command) runs again on resume.
 - **What replay guarantees:**
   - It makes no network calls.
   - It runs no tools or scripts and starts no MCP servers.
@@ -258,18 +277,21 @@ Anthropic replies carry a unique ID, so repeated model calls only trip the check
   - `auto` runs the tool.
   - `ask` prompts on stderr and reads `y` from stdin. If stdin is not a terminal, `ask` is treated as `deny`.
   - The decision is stored in the tool result as `approved_by: policy | user`.
-- **Paths** for `fs` tools must be relative, with no `..`. They resolve against the config directory.
+- **Paths** for `fs` tools must be relative, with no `..`, and must not traverse symlinks escaping the project directory. In `sandbox.fs: read-only`, `write_file` is also denied.
 - **Tool names** must be unique per agent. A duplicate MCP tool name is a startup error.
 
 ## 12. `slaterun check`
 **Prints:**
 - One line per kind: `kind  <- writers  -> woken agents`.
-- Then warnings. Warnings never fail the command; config errors do (exit 1).
+- Warnings (warnings never fail the command; config errors do with exit 1).
+- Active default sandbox summary: `sandbox: fs=<mode>, net=<mode>`.
 
 **Warnings:**
 - **Cycles in the agent graph.** A → B when A writes a kind that B is triggered by. Each cycle is printed once, for example `researcher -> critic -> researcher`.
 - **Kinds nobody writes.** A kind that triggers an agent, or is `run.until`, but that no agent writes and `run.post` doesn't seed.
-- **A function shadows a built-in tool name.** `post`, `think`, `read_file`, `write_file` or `shell` defined under `functions:` collides with the built-in of the same name on any agent that has both.
+- **A function shadows a built-in tool name.** `post`, `read_entry`, `think`, `read_file`, `write_file` or `shell` defined under `functions:` collides with the built-in of the same name on any agent that has both.
+- **A model agent can end the run.** A model agent whose `writes` includes the `run.until` kind can declare the run `done` without any check. The warning suggests letting a script participant write that kind instead, as in `examples/verified-answer.yaml`.
+- **Sandbox disabled.** `sandbox.fs: off` globally or on an agent warns that commands can write anywhere on the host.
 
 ## 13. CLI
 | Command | Effect | Exit code |
@@ -277,7 +299,9 @@ Anthropic replies carry a unique ID, so repeated model calls only trip the check
 | `slaterun check <file>` | validate and print the trigger table and warnings | 0, or 1 on config errors |
 | `slaterun run <file>` | live run; prints `run <id>: <status>` | 0 for `done`/`quiet`, 1 otherwise |
 | `slaterun replay <run>` | replay; prints `identical` or `diverged` with both heads | 0 if identical, 1 otherwise |
-| `slaterun runs` | list runs | 0 |
+| `slaterun resume <run> <file>` | continue a stopped or crashed run (§7); prints `run <id>: <status> (resumed from <run>)` | 0 for `done`/`quiet`, 1 otherwise |
+| `slaterun audit <run>` | read-only check of one run's log (§17); prints three groups and a rules-vs-agent footer | 0 if clean, 1 on an unresolved failure or an incomplete or unverified finish |
+| `slaterun runs` | list runs, marking `replay of` and `resumed from` | 0 |
 | `slaterun show <run>` | print events, one line each | 0 |
 | `slaterun ui [--port 7878]` | serve the viewer on `127.0.0.1` | – |
 
@@ -290,8 +314,9 @@ All commands take `--db <path>`, default `slaterun.db` in the current directory.
   - `GET /api/runs/{id}/events`
   - `GET /api/runs/{id}/stream` (SSE; polls the database by `seq` every 200 ms; each message is a JSON array of new events)
   - `GET /api/runs/{id}/budget` → `{usd, steps}`, the run's configured budget limits (either may be `null`), parsed from its stored config text.
+  - `GET /api/runs/{id}/audit` → `{clean, repeated, failures, completion, summary}`, the read-only audit report (§17) rendered in an Audit card above Events.
 - **Rendering:**
-  - Sidebar: a searchable run list (filters client-side on run ID and status), each row with a status LED (pulsing while `running`), relative time from `started_ms`, and a `replay` tag when `replay_of` is set.
+  - Sidebar: a searchable run list (filters client-side on run ID and status), each row with a status LED (pulsing while `running`; `interrupted` shares the stopped color), relative time from `started_ms`, and a `replay` tag when `replay_of` is set or a `resume` tag when `resumed_from` is set.
   - Overview: four stat cards — Cost (vs. `budget.usd`), Steps (vs. `budget.steps`, from `wake` events), Duration (last event's `ts_ms` minus the first), Agents (distinct non-`run` agents seen). A card's ratio bar only appears when that budget limit is set.
   - A filter chip per event kind, with a live count, toggles that kind's rows on and off; "All"/"None" link-buttons reset them. An event search box (`/` to focus) filters on kind, agent and payload text, client-side.
   - The event list is an accordion: each row shows seq, elapsed time, kind, agent and a one-line payload preview; clicking it expands a syntax-highlighted JSON body with a Copy button. Payload text is built with `textContent` or `Node.append(string)` only — both produce plain text nodes, never parsed as markup — because model output is untrusted. Syntax highlighting is done by inserting colored `<span>`s around regex-matched tokens via the same DOM-only construction, never by parsing the JSON text as HTML.
@@ -299,10 +324,25 @@ All commands take `--db <path>`, default `slaterun.db` in the current directory.
   - `wake` rows show who woke whom. `cost` rows feed the running spend total.
 - **Styling:** hand-rolled CSS using `light-dark()`, `:has()` and `color-mix()` (no utility framework), plus Google Fonts for Inter (UI chrome) and JetBrains Mono (IDs, kinds, JSON). The font link is loaded over the network and negotiates by user agent, so it has nothing to pin with Subresource Integrity; it is Google's own CDN. Offline, the page still renders and functions (semantic HTML, text-node-only content) with the system font stack instead.
 
-## 15. Security (v0 limits)
-- **No OS sandbox yet (v2).** Shell, functions, scripts and MCP servers run with the user's permissions. The README and `slaterun check` output must say so.
-- **`fs` scoping** blocks absolute paths and `..` but not symlinks that point outside the directory. The sandbox fixes this in v2.
+## 15. Security and Sandbox
+- **OS sandbox (`src/sandbox.rs`).** Enabled by default (`fs: workspace-write, net: deny`) for `shell`, functions, script participants and MCP servers, with optional per-agent overrides:
+  - **Environment scrubbing:** clears inherited env vars, forwarding only a safe baseline (`PATH`, `HOME`, `TMPDIR`, locale/terminal vars) plus variable names explicitly listed in `sandbox.env`, keeping provider API keys out of child processes.
+  - **macOS:** Seatbelt profile via `/usr/bin/sandbox-exec` restricting `file-write*` (to workspace, system temp dirs and `sandbox.writable` in `workspace-write`, or `/dev/null` only in `read-only`) and outbound `network*`.
+  - **Linux:** `PR_SET_NO_NEW_PRIVS` + Landlock (`ABI v1+`) for filesystem confinement + seccomp-bpf blocking `AF_INET`/`AF_INET6` sockets when `net: deny`.
+- **`fs` scoping** blocks absolute paths, `..` and symlinks escaping the project directory, and denies `write_file` when `sandbox.fs` is `read-only`.
+- **Domain-level egress allowlist** (loopback proxy) remains planned for v2 (§16).
 - **The UI** binds to localhost only and has no authentication. It does reach out to Google Fonts for its typefaces (§14); no run or event data is sent there.
+
+## 17. Audit
+`slaterun audit <run>` reads one run's events and its stored config. It spends nothing and calls nothing outside.
+- **Repeated work** (informational, never fails): `tool.call` and `script.run` effect keys seen more than once, with the agents involved. In a resumed run, repeats of keys first seen before the resume point are marked `(N after resume)`. The resume point is the number of effects the original run recorded.
+- **Unresolved failures** (exit 1):
+  - `board.reject` with no later `board.write` of that kind by the same agent;
+  - `script.error` with no later successful `script.run` by that participant;
+  - a failed `tool.call` with no later successful call of the same tool by the same agent (`denied by` results count as denials, not failures);
+  - `step.max_turns`.
+- **Completion** (exit 1 unless `ok`): `done` is verified only when the last `until` entry was written by a script participant. A model-written one is `unverified`. `quiet` with an `until` kind means it was never written. `budget`, `loop`, `interrupted` and `error` print the stop reason. A run with no `run.end` is reported as crashed or still running.
+- **Footer:** rule outcomes (entries from script participants, approval denials) against agent problems (rejects, tool errors, `max_turns`, loops).
 
 ## 16. Deltas after v0
 | Version | Change | Where it lands |

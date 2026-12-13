@@ -35,6 +35,8 @@ slaterun.yaml → config → check          (slaterun check)
 | `provider` | OpenAI / Anthropic / script request-response |
 | `effects` | the live-vs-replay boundary |
 | `budget` / `loops` | spend cap, loop detection |
+| `audit` | `slaterun audit`: repeated work, unresolved failures, unverified finish |
+| `sandbox` | env scrubbing, macOS Seatbelt (`sandbox-exec`), Linux Landlock + seccomp |
 | `tools` / `mcp` / `script` | built-in tools, MCP client, command runner |
 | `agent` / `scheduler` | model/script steps, the run loop, replay |
 | `ui` | trace viewer: HTTP API, SSE, single-page app |
@@ -45,11 +47,14 @@ Full write-up, module dependencies and runtime model: [docs/architecture.md](doc
 
 ```sh
 cargo install --path .
-slaterun check agent.yaml        # trigger table and warnings
-slaterun run agent.yaml          # live run, recorded to slaterun.db
+export ANTHROPIC_API_KEY=...
+slaterun check examples/verified-answer.yaml   # trigger table and warnings
+slaterun run examples/verified-answer.yaml     # live run, recorded to slaterun.db
 slaterun replay <run-id>         # exact replay with zero outside calls
 slaterun ui                      # http://127.0.0.1:7878
 ```
+
+[`examples/verified-answer.yaml`](examples/verified-answer.yaml) has model agents research and draft an answer, while a script participant ([`checks/verify.py`](examples/checks/verify.py)) decides when the run is done. `slaterun check` warns when a model agent can end a run by writing the `until` kind itself.
 
 ## Trace viewer
 
@@ -61,8 +66,13 @@ slaterun ui                      # http://127.0.0.1:7878
 - a filter chip per event kind with live counts, plus full-text event search (`/` to focus);
 - a light/dark theme toggle that remembers your choice.
 
-## Security (v0)
+## Security & Sandbox
 
-v0 has **no sandbox**. Shell tools, functions, scripts and MCP servers run with your user's permissions. `ask` approvals prompt on the terminal and deny when there is no terminal. The viewer listens on 127.0.0.1 only, with no authentication; it does load its fonts from Google Fonts, but sends no run or event data there. An OS sandbox (Landlock and seccomp, or Seatbelt) arrives in v2.
+Child processes (`shell`, functions, script participants and MCP servers) run inside a built-in OS sandbox by default (`sandbox: { fs: workspace-write, net: deny }`), with per-agent overrides supported:
+
+- **Environment scrubbing (all platforms):** child processes start with a cleared environment plus a safe baseline (`PATH`, `HOME`, `TMPDIR`, locale/terminal vars) and any variable names listed in `sandbox.env`. Provider API keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, …) never leak into tools by default.
+- **Filesystem confinement (`fs: workspace-write | read-only | off`):** enforced by Seatbelt (`sandbox-exec`) on macOS and Landlock on Linux. `workspace-write` limits writes to the project directory, system temp directories and `sandbox.writable`; `read-only` also blocks the built-in `write_file` tool. `read_file` and `write_file` reject absolute paths, `..` and symlinks escaping the project.
+- **Network control (`net: deny | allow`):** enforced by Seatbelt on macOS and seccomp-bpf (`AF_INET`/`AF_INET6`) on Linux; default `deny`. Fine-grained domain allowlists via a loopback egress proxy arrive in v2.
+- **Approvals & UI:** `ask` approvals prompt on the terminal and deny when there is no terminal. The viewer listens on `127.0.0.1` only with no authentication; it loads fonts from Google Fonts, sending no run or event data there.
 
 License: Apache-2.0. Slaterun™ is a trademark of the Slaterun project owner. The license covers the code, not the name or logo.

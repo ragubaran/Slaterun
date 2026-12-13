@@ -1,6 +1,6 @@
 use slaterun::effects::Mode;
 use slaterun::log::Log;
-use slaterun::{check, config, scheduler, ui};
+use slaterun::{audit, check, config, scheduler, ui};
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -24,6 +24,10 @@ enum Cmd {
     Run { file: PathBuf },
     /// Replay a recorded run without calling anything outside
     Replay { run_id: String },
+    /// Continue a stopped or crashed run: serve its recorded effects, then go live
+    Resume { run_id: String, file: PathBuf },
+    /// Check a run for repeated work, unresolved failures and an unverified finish
+    Audit { run_id: String },
     /// List runs
     Runs,
     /// Print a run's events
@@ -57,7 +61,7 @@ async fn real_main(cli: Cli) -> Result<ExitCode> {
             for w in &report.warnings {
                 println!("warning: {w}");
             }
-            println!("note: v0 has no sandbox; shell, functions, scripts and MCP servers run with your permissions");
+            println!("sandbox: fs={}, net={}", cfg.sandbox.fs, cfg.sandbox.net);
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Run { file } => {
@@ -68,6 +72,17 @@ async fn real_main(cli: Cli) -> Result<ExitCode> {
             let log = Log::open(&cli.db)?;
             let out = scheduler::run(&cfg, &text, &log, Mode::Live, None).await?;
             println!("run {}: {}", out.run_id, out.status);
+            let ok = matches!(out.status.as_str(), "done" | "quiet");
+            Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+        }
+        Cmd::Resume { run_id, file } => {
+            let (cfg, text) = config::load(&file)?;
+            for w in check::check(&cfg).warnings {
+                eprintln!("warning: {w}");
+            }
+            let log = Log::open(&cli.db)?;
+            let out = scheduler::resume(&log, &run_id, &cfg, &text).await?;
+            println!("run {}: {} (resumed from {run_id})", out.run_id, out.status);
             let ok = matches!(out.status.as_str(), "done" | "quiet");
             Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
@@ -87,9 +102,28 @@ async fn real_main(cli: Cli) -> Result<ExitCode> {
                 Ok(ExitCode::FAILURE)
             }
         }
+        Cmd::Audit { run_id } => {
+            let report = audit::audit_run(&Log::open(&cli.db)?, &run_id)?;
+            for (title, lines) in [("repeated work", &report.repeated), ("unresolved failures", &report.failures)] {
+                println!("{title}");
+                if lines.is_empty() {
+                    println!("  none");
+                }
+                for line in lines {
+                    println!("  {line}");
+                }
+            }
+            println!("completion\n  {}", report.completion.as_deref().unwrap_or("ok"));
+            println!("{}", report.summary);
+            Ok(if report.clean() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+        }
         Cmd::Runs => {
             for r in Log::open(&cli.db)?.runs()? {
-                let replay = r.replay_of.map(|o| format!("  replay of {o}")).unwrap_or_default();
+                let replay = match (r.replay_of, r.resumed_from) {
+                    (Some(o), _) => format!("  replay of {o}"),
+                    (_, Some(o)) => format!("  resumed from {o}"),
+                    _ => String::new(),
+                };
                 println!("{}  {:<8}  {}{replay}", r.run_id, r.status, r.started_ms);
             }
             Ok(ExitCode::SUCCESS)
@@ -107,3 +141,7 @@ async fn real_main(cli: Cli) -> Result<ExitCode> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/main.rs"]
+mod tests;

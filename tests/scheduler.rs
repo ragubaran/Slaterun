@@ -1,7 +1,7 @@
 use slaterun::config;
 use slaterun::effects::Mode;
 use slaterun::log::Log;
-use slaterun::scheduler::{replay, run};
+use slaterun::scheduler::{replay, resume, run};
 use serde_json::{Value, json};
 
 fn call(id: &str, name: &str, args: Value) -> Value {
@@ -173,4 +173,47 @@ run:
     assert!(events.iter().any(|e| e.kind == "script.error" && e.payload["output"].as_str().unwrap().contains("timed out")));
     let (_, identical) = replay(&fx.log, &out.run_id).await.unwrap();
     assert!(identical);
+}
+
+/// RESEARCH stopped by `steps: 1` right after the researcher's wake: the writer never ran.
+async fn budget_stopped_research() -> (Fixture, String) {
+    let yaml = RESEARCH.replace("  until: answer", "  until: answer\n  budget: { steps: 1 }");
+    let (fx, cfg, text) = fixture(&yaml, &research_responses());
+    let out = run(&cfg, &text, &fx.log, Mode::Live, None).await.unwrap();
+    assert_eq!(out.status, "budget");
+    (fx, out.run_id)
+}
+
+fn write_config(fx: &Fixture, yaml: &str, responses: &[Value]) -> (config::Config, String) {
+    let lines: Vec<String> = responses.iter().map(Value::to_string).collect();
+    std::fs::write(fx.dir.path().join("responses.jsonl"), lines.join("\n")).unwrap();
+    std::fs::write(fx.dir.path().join("agent.yaml"), yaml).unwrap();
+    config::load(&fx.dir.path().join("agent.yaml")).unwrap()
+}
+
+#[tokio::test]
+async fn resume_finishes_a_budget_stopped_run_without_redoing_recorded_calls() {
+    let (fx, original) = budget_stopped_research().await;
+    // Only the writer's two replies are left to serve live; a third live call would fail the run.
+    let rest = &research_responses()[2..];
+    let (cfg, text) = write_config(&fx, RESEARCH, rest);
+    let out = resume(&fx.log, &original, &cfg, &text).await.unwrap();
+    assert_eq!(out.status, "done");
+    let calls = fx.log.events(&out.run_id, 0).unwrap().into_iter().filter(|e| e.kind == "model.call").count();
+    assert_eq!(calls, 4, "2 served from the record, 2 live");
+    let (info, _) = fx.log.run(&out.run_id).unwrap().unwrap();
+    assert_eq!(info.resumed_from.as_deref(), Some(original.as_str()));
+    let (_, identical) = replay(&fx.log, &out.run_id).await.unwrap();
+    assert!(identical, "a resumed run must replay like any other");
+}
+
+#[tokio::test]
+async fn resume_with_a_changed_instruction_diverges_before_going_live() {
+    let (fx, original) = budget_stopped_research().await;
+    let changed = RESEARCH.replace("    reads: [question]\n", "    instruction: Be brief.\n    reads: [question]\n");
+    let (cfg, text) = write_config(&fx, &changed, &research_responses());
+    let out = resume(&fx.log, &original, &cfg, &text).await.unwrap();
+    assert_eq!(out.status, "error");
+    let end = fx.log.events(&out.run_id, 0).unwrap().pop().unwrap();
+    assert!(end.payload["error"].as_str().unwrap().starts_with("replay diverged"), "{}", end.payload);
 }

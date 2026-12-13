@@ -25,6 +25,7 @@ pub struct RunInfo {
     pub replay_of: Option<String>,
     pub status: String,
     pub head: Option<String>,
+    pub resumed_from: Option<String>,
 }
 
 pub struct Log {
@@ -70,23 +71,43 @@ pub fn event_id(parent: Option<&str>, kind: &str, agent: Option<&str>, payload: 
 }
 
 fn run_info(r: &rusqlite::Row) -> rusqlite::Result<RunInfo> {
-    Ok(RunInfo { run_id: r.get(0)?, started_ms: r.get(1)?, replay_of: r.get(2)?, status: r.get(3)?, head: r.get(4)? })
+    Ok(RunInfo {
+        run_id: r.get(0)?,
+        started_ms: r.get(1)?,
+        replay_of: r.get(2)?,
+        status: r.get(3)?,
+        head: r.get(4)?,
+        resumed_from: r.get(5)?,
+    })
 }
 
 impl Log {
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path).with_context(|| format!("open {}", path.display()))?;
         conn.execute_batch(SCHEMA).context("create schema")?;
+        // Added after v0; databases created by v0 lack it.
+        if conn.prepare("SELECT resumed_from FROM runs LIMIT 0").is_err() {
+            conn.execute("ALTER TABLE runs ADD COLUMN resumed_from TEXT", []).context("add runs.resumed_from")?;
+        }
         Ok(Self { conn })
     }
 
     pub fn start_run(&self, config_text: &str, replay_of: Option<&str>) -> Result<String> {
+        self.insert_run(config_text, replay_of, None)
+    }
+
+    /// A new run that continues `from` (see `scheduler::resume`).
+    pub fn start_resumed_run(&self, config_text: &str, from: &str) -> Result<String> {
+        self.insert_run(config_text, None, Some(from))
+    }
+
+    fn insert_run(&self, config_text: &str, replay_of: Option<&str>, resumed_from: Option<&str>) -> Result<String> {
         let started = now_ms();
         let nonce = format!("{started}:{}:{}", std::process::id(), RUN_COUNTER.fetch_add(1, Ordering::Relaxed));
         let run_id = hash_hex(&[config_text.as_bytes(), nonce.as_bytes()])[..16].to_string();
         self.conn.execute(
-            "INSERT INTO runs (run_id, started_ms, config, replay_of) VALUES (?1, ?2, ?3, ?4)",
-            params![run_id, started, config_text, replay_of],
+            "INSERT INTO runs (run_id, started_ms, config, replay_of, resumed_from) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![run_id, started, config_text, replay_of, resumed_from],
         )?;
         Ok(run_id)
     }
@@ -145,9 +166,9 @@ impl Log {
         let found = self
             .conn
             .query_row(
-                "SELECT run_id, started_ms, replay_of, status, head, config FROM runs WHERE run_id = ?1",
+                "SELECT run_id, started_ms, replay_of, status, head, resumed_from, config FROM runs WHERE run_id = ?1",
                 [run_id],
-                |r| Ok((run_info(r)?, r.get::<_, String>(5)?)),
+                |r| Ok((run_info(r)?, r.get::<_, String>(6)?)),
             )
             .optional()?;
         Ok(found)
@@ -156,7 +177,7 @@ impl Log {
     pub fn runs(&self) -> Result<Vec<RunInfo>> {
         let mut stmt = self
             .conn
-            .prepare("SELECT run_id, started_ms, replay_of, status, head FROM runs ORDER BY started_ms DESC, run_id")?;
+            .prepare("SELECT run_id, started_ms, replay_of, status, head, resumed_from FROM runs ORDER BY started_ms DESC, run_id")?;
         let rows = stmt.query_map([], run_info)?;
         let runs = rows.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(runs)
@@ -164,65 +185,5 @@ impl Log {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn temp_log() -> (tempfile::TempDir, Log) {
-        let dir = tempfile::tempdir().unwrap();
-        let log = Log::open(&dir.path().join("t.db")).unwrap();
-        (dir, log)
-    }
-
-    #[test]
-    fn identical_runs_have_identical_ids_and_heads() {
-        let (_dir, log) = temp_log();
-        let r1 = log.start_run("cfg", None).unwrap();
-        let r2 = log.start_run("cfg", Some(r1.as_str())).unwrap();
-        assert_ne!(r1, r2);
-        for r in [r1.as_str(), r2.as_str()] {
-            log.append(r, "run.start", None, json!({})).unwrap();
-            log.append(r, "board.write", Some("a"), json!({"kind": "q", "data": {"text": "hi"}})).unwrap();
-        }
-        let ids = |r: &str| log.events(r, 0).unwrap().into_iter().map(|e| e.id).collect::<Vec<_>>();
-        assert_eq!(ids(r1.as_str()), ids(r2.as_str()));
-        let (i1, _) = log.run(&r1).unwrap().unwrap();
-        let (i2, _) = log.run(&r2).unwrap().unwrap();
-        assert_eq!(i1.head, i2.head);
-        assert_eq!(i2.replay_of.as_deref(), Some(r1.as_str()));
-    }
-
-    #[test]
-    fn events_chain_and_filter_by_seq() {
-        let (_dir, log) = temp_log();
-        let r = log.start_run("cfg", None).unwrap();
-        let a = log.append(&r, "x", None, json!({"n": 1})).unwrap();
-        let b = log.append(&r, "y", Some("ag"), json!({"n": 2})).unwrap();
-        assert_eq!(a.parent, None);
-        assert_eq!(b.parent.as_deref(), Some(a.id.as_str()));
-        assert_eq!((a.seq, b.seq), (1, 2));
-        let after = log.events(&r, 1).unwrap();
-        assert_eq!(after.len(), 1);
-        assert_eq!(after[0].payload, json!({"n": 2}));
-        assert_eq!(after[0].agent.as_deref(), Some("ag"));
-    }
-
-    #[test]
-    fn payload_and_agent_change_the_id() {
-        assert_ne!(event_id(None, "k", None, &json!({"a": 1})), event_id(None, "k", None, &json!({"a": 2})));
-        assert_ne!(event_id(None, "k", Some("x"), &json!({})), event_id(None, "k", Some("y"), &json!({})));
-    }
-
-    #[test]
-    fn finish_and_list_runs() {
-        let (_dir, log) = temp_log();
-        let r = log.start_run("cfg text", None).unwrap();
-        log.finish(&r, "done").unwrap();
-        let runs = log.runs().unwrap();
-        assert_eq!(runs.len(), 1);
-        assert_eq!(runs[0].status, "done");
-        let (_, cfg) = log.run(&r).unwrap().unwrap();
-        assert_eq!(cfg, "cfg text");
-        assert!(log.run("missing").unwrap().is_none());
-    }
-}
+#[path = "tests/log.rs"]
+mod tests;

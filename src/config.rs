@@ -17,6 +17,8 @@ pub struct Config {
     pub board: Kinds,
     #[serde(default)]
     pub functions: BTreeMap<String, FunctionCfg>,
+    #[serde(default)]
+    pub sandbox: SandboxCfg,
     pub agents: BTreeMap<String, AgentCfg>,
     pub run: RunCfg,
     #[serde(skip)]
@@ -52,6 +54,55 @@ pub struct ProviderCfg {
     pub api_key_env: Option<String>,
     #[serde(default)]
     pub responses: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SandboxFs {
+    #[default]
+    WorkspaceWrite,
+    ReadOnly,
+    Off,
+}
+
+impl std::fmt::Display for SandboxFs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SandboxFs::WorkspaceWrite => f.write_str("workspace-write"),
+            SandboxFs::ReadOnly => f.write_str("read-only"),
+            SandboxFs::Off => f.write_str("off"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SandboxNet {
+    #[default]
+    Deny,
+    Allow,
+}
+
+impl std::fmt::Display for SandboxNet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SandboxNet::Deny => f.write_str("deny"),
+            SandboxNet::Allow => f.write_str("allow"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxCfg {
+    #[serde(default)]
+    pub fs: SandboxFs,
+    #[serde(default)]
+    pub net: SandboxNet,
+    #[serde(default)]
+    pub env: Vec<String>,
+    #[serde(default)]
+    pub writable: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize)]
@@ -134,6 +185,14 @@ pub enum Toolset {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ViewCfg {
+    pub max: usize,
+    #[serde(default)]
+    pub pin: Vec<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentCfg {
@@ -148,6 +207,10 @@ pub struct AgentCfg {
     pub reads: Vec<String>,
     #[serde(default)]
     pub writes: Vec<String>,
+    #[serde(default)]
+    pub view: Option<ViewCfg>,
+    #[serde(default)]
+    pub sandbox: Option<SandboxCfg>,
     #[serde(default)]
     pub toolsets: Vec<Toolset>,
     #[serde(default)]
@@ -201,9 +264,30 @@ pub fn parse(text: &str, base_dir: &Path) -> Result<Config> {
     Ok(cfg)
 }
 
+impl Config {
+    /// Effective sandbox policy for `agent`: agent override if present, else top-level default.
+    pub fn sandbox_for<'a>(&'a self, agent: &'a AgentCfg) -> &'a SandboxCfg {
+        agent.sandbox.as_ref().unwrap_or(&self.sandbox)
+    }
+}
+
+fn validate_sandbox(scope: &str, sb: &SandboxCfg, errs: &mut Vec<String>) {
+    for var in &sb.env {
+        if var.is_empty() || var.contains('=') || var.contains('\0') {
+            errs.push(format!("{scope}: invalid env variable name `{var}`"));
+        }
+    }
+    for p in &sb.writable {
+        if p.as_os_str().is_empty() {
+            errs.push(format!("{scope}: `writable` path must not be empty"));
+        }
+    }
+}
+
 /// All semantic errors at once; empty means valid.
 pub fn validate(cfg: &Config) -> Vec<String> {
     let mut errs = Vec::new();
+    validate_sandbox("sandbox", &cfg.sandbox, &mut errs);
     let known = |k: &str| cfg.board.contains_key(k);
     for (model, p) in &cfg.models {
         for (field, v) in [("input", p.input), ("output", p.output)] {
@@ -238,6 +322,19 @@ pub fn validate(cfg: &Config) -> Vec<String> {
         }
         if a.timeout_secs == 0 {
             errs.push(format!("agent `{name}`: `timeout_secs` must be at least 1"));
+        }
+        if let Some(v) = &a.view {
+            if v.max == 0 {
+                errs.push(format!("agent `{name}`: `view.max` must be at least 1"));
+            }
+            for k in &v.pin {
+                if !known(k) {
+                    errs.push(format!("agent `{name}`: unknown kind `{k}`"));
+                }
+            }
+        }
+        if let Some(sb) = &a.sandbox {
+            validate_sandbox(&format!("agent `{name}` sandbox"), sb, &mut errs);
         }
         let kinds = std::iter::once(a.on.kind())
             .chain(a.reads.iter().map(String::as_str))
@@ -287,122 +384,14 @@ pub fn validate(cfg: &Config) -> Vec<String> {
             errs.push(format!("run.post `{kind}`: {e}"));
         }
     }
-    if let Some(u) = &cfg.run.until {
-        if !known(u) {
-            errs.push(format!("run.until: unknown kind `{u}`"));
-        }
+    if let Some(u) = &cfg.run.until
+        && !known(u)
+    {
+        errs.push(format!("run.until: unknown kind `{u}`"));
     }
     errs
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const GOOD: &str = r#"
-models:
-  anthropic/claude-sonnet-5-5: { input: 2.0, output: 10.0, cached_input: 0.2 }
-board:
-  question: { text: string }
-  finding: { claim: string, source: string }
-  answer: { text: string }
-functions:
-  lookup: { description: Look up., input: { email: string }, run: [./lookup] }
-agents:
-  researcher:
-    model: anthropic/claude-sonnet-5-5
-    on: question
-    reads: [question, finding]
-    writes: [finding]
-    toolsets: [{ type: think }, { type: shell, approve: auto }, { type: mcp, command: npx, args: [srv] }]
-    functions: [lookup]
-  writer:
-    model: anthropic/claude-sonnet-5-5
-    on: { kind: finding, min: 3 }
-    writes: [answer]
-  validator:
-    run: [python3, v.py]
-    on: answer
-    writes: [question]
-run:
-  post: { question: { text: "why?" } }
-  until: answer
-  budget: { usd: 1.5, steps: 10 }
-"#;
-
-    fn errors_of(yaml: &str) -> String {
-        format!("{:#}", parse(yaml, Path::new(".")).unwrap_err())
-    }
-
-    #[test]
-    fn parses_a_full_config_with_defaults() {
-        let cfg = parse(GOOD, Path::new("/proj")).unwrap();
-        let r = &cfg.agents["researcher"];
-        assert_eq!(r.on, Trigger::Kind("question".into()));
-        assert_eq!((r.max_tokens, r.max_turns, r.loop_threshold, r.timeout_secs), (16_000, 20, 3, 30));
-        assert_eq!(r.toolsets[1], Toolset::Shell { approve: Approve::Auto });
-        assert_eq!(r.toolsets[2], Toolset::Mcp { command: "npx".into(), args: vec!["srv".into()], approve: Approve::Ask });
-        let w = &cfg.agents["writer"];
-        assert_eq!((w.on.kind(), w.on.min()), ("finding", 3));
-        assert_eq!(cfg.functions["lookup"].approve, Approve::Auto);
-        assert_eq!(cfg.run.budget.usd, Some(1.5));
-        assert_eq!(cfg.base_dir, PathBuf::from("/proj"));
-    }
-
-    #[test]
-    fn rejects_unknown_keys() {
-        assert!(errors_of(&GOOD.replace("reads: [question, finding]", "raeds: [question]")).contains("unknown field `raeds`"));
-        assert!(errors_of(&GOOD.replace("{ type: shell, approve: auto }", "{ type: shell, aprove: auto }")).contains("unknown field `aprove`"));
-        let e = errors_of(&GOOD.replace("on: { kind: finding, min: 3 }", "on: { kind: finding, min: 3, typo: 1 }"));
-        assert!(e.contains("did not match any variant of untagged enum Trigger"), "{e}");
-    }
-
-    #[test]
-    fn reports_semantic_errors_together() {
-        let bad = GOOD
-            .replace("    run: [python3, v.py]\n", "    run: [python3, v.py]\n    model: anthropic/claude-sonnet-5-5\n")
-            .replace("writes: [answer]", "writes: [answr]")
-            .replace("model: anthropic/claude-sonnet-5-5\n    on: question", "model: nope-model\n    on: question");
-        let e = errors_of(&bad);
-        assert!(e.contains("agent `validator`: set exactly one of `model` and `run`"), "{e}");
-        assert!(e.contains("agent `writer`: unknown kind `answr`"), "{e}");
-        assert!(e.contains("model `nope-model` must look like provider/model-id"), "{e}");
-    }
-
-    #[test]
-    fn budget_needs_prices_and_post_must_match_its_kind() {
-        let no_prices = GOOD.replace(
-            "models:\n  anthropic/claude-sonnet-5-5: { input: 2.0, output: 10.0, cached_input: 0.2 }\n",
-            "models: {}\n",
-        );
-        assert!(errors_of(&no_prices).contains("no price for `anthropic/claude-sonnet-5-5`"));
-        let bad_post = GOOD.replace("question: { text: \"why?\" }", "question: { txt: \"why?\" }");
-        assert!(errors_of(&bad_post).contains("run.post `question`"));
-    }
-
-    #[test]
-    fn rejects_negative_prices_and_zero_numeric_bounds() {
-        let bad_price = GOOD.replace(
-            "anthropic/claude-sonnet-5-5: { input: 2.0, output: 10.0, cached_input: 0.2 }",
-            "anthropic/claude-sonnet-5-5: { input: -2.0, output: 10.0, cached_input: 0.2 }",
-        );
-        let e = errors_of(&bad_price);
-        assert!(e.contains("model `anthropic/claude-sonnet-5-5`: `input` price must not be negative"), "{e}");
-
-        let zero_timeout = GOOD.replace("run: [python3, v.py]", "run: [python3, v.py]\n    timeout_secs: 0");
-        let e = errors_of(&zero_timeout);
-        assert!(e.contains("agent `validator`: `timeout_secs` must be at least 1"), "{e}");
-
-        let zero_turns = GOOD.replace("run: [python3, v.py]", "run: [python3, v.py]\n    max_turns: 0");
-        let e = errors_of(&zero_turns);
-        assert!(e.contains("agent `validator`: `max_turns` must be at least 1"), "{e}");
-    }
-
-    #[test]
-    fn configured_providers_need_their_fields() {
-        let yaml = format!("providers:\n  local: {{ kind: openai }}\n  fake: {{ kind: script }}\n{GOOD}");
-        let e = errors_of(&yaml);
-        assert!(e.contains("provider `local`: kind openai needs base_url"), "{e}");
-        assert!(e.contains("provider `fake`: kind script needs responses"), "{e}");
-    }
-}
+#[path = "tests/config.rs"]
+mod tests;
