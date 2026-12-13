@@ -19,6 +19,7 @@ pub fn app(log: Log) -> Router {
         .route("/api/runs", get(runs))
         .route("/api/runs/{id}/events", get(events))
         .route("/api/runs/{id}/budget", get(budget))
+        .route("/api/runs/{id}/audit", get(audit))
         .route("/api/runs/{id}/stream", get(stream))
         .with_state(Arc::new(Mutex::new(log)))
 }
@@ -58,6 +59,24 @@ async fn budget(State(log): State<Shared>, Path(id): Path<String>) -> Response {
             }))
         }
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
+    }
+}
+
+/// Read-only audit report for one run (`slaterun audit` over HTTP).
+async fn audit(State(log): State<Shared>, Path(id): Path<String>) -> Response {
+    let guard = log.lock().expect("log lock");
+    match guard.run(&id) {
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Ok(Some(_)) => json_or_500(crate::audit::audit_run(&guard, &id).map(|r| {
+            serde_json::json!({
+                "clean": r.clean(),
+                "repeated": r.repeated,
+                "failures": r.failures,
+                "completion": r.completion,
+                "summary": r.summary,
+            })
+        })),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
     }
 }
@@ -126,6 +145,28 @@ mod tests {
 
         let resp = app
             .oneshot(Request::get("/api/runs/no-such-run/budget").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn serves_audit_report_for_a_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = Log::open(&dir.path().join("t.db")).unwrap();
+        let cfg = "board: { q: { text: string }, a: { text: string } }\nagents: { w: { model: ollama/m, on: q, writes: [a] } }\nrun: { until: a }\n";
+        let run = log.start_run(cfg, None).unwrap();
+        log.append(&run, "board.write", Some("w"), json!({"n": 1, "kind": "a", "data": {"text": "hi"}, "by": "w"})).unwrap();
+        log.append(&run, "run.end", None, json!({"status": "done", "error": null})).unwrap();
+        let app = app(log);
+
+        let report = get_json(app.clone(), &format!("/api/runs/{run}/audit")).await;
+        assert_eq!(report["clean"], false);
+        assert!(report["completion"].as_str().unwrap().contains("unverified"));
+        assert!(report["summary"].as_str().unwrap().contains("rules:"));
+
+        let resp = app
+            .oneshot(Request::get("/api/runs/no-such-run/audit").body(Body::empty()).unwrap())
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);

@@ -99,7 +99,12 @@ impl Board {
 
     /// Entries of the given kinds, oldest first.
     pub fn view(&self, kinds: &[String]) -> Vec<&Entry> {
-        self.entries.iter().filter(|e| kinds.iter().any(|k| *k == e.kind)).collect()
+        self.entries.iter().filter(|e| kinds.contains(&e.kind)).collect()
+    }
+
+    /// One entry by its 1-based entry number.
+    pub fn get(&self, n: u64) -> Option<&Entry> {
+        n.checked_sub(1).and_then(|i| self.entries.get(i as usize)).filter(|e| e.n == n)
     }
 }
 

@@ -33,7 +33,7 @@ run:
     let check = Command::new(bin).arg("check").arg(&cfg).output().unwrap();
     assert!(check.status.success(), "{}", String::from_utf8_lossy(&check.stderr));
     let check_out = String::from_utf8_lossy(&check.stdout);
-    assert!(check_out.contains("answer") && check_out.contains("no sandbox"), "{check_out}");
+    assert!(check_out.contains("answer") && check_out.contains("sandbox: fs=workspace-write, net=deny"), "{check_out}");
 
     let run = Command::new(bin).arg("--db").arg(&db).arg("run").arg(&cfg).output().unwrap();
     let stdout = String::from_utf8_lossy(&run.stdout).to_string();

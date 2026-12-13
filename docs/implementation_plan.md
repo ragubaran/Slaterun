@@ -3873,7 +3873,7 @@ Each item below gets its own plan once v0 ships and the single-agent baseline in
   - [ ] fork from event N, generalizing F3's resume to any event
   - [ ] ping-pong and quiet-board detection
   - [ ] provider cache-aware pricing presets
-  - [ ] F2: compaction by offloading (collapsed index plus `read_entry`, no summaries). Design and doc changes done 2026-11-07; code not started.
+  - [x] F2: compaction by offloading (collapsed index plus `read_entry`, no summaries).
   - [ ] tool cache and single-flight
   - [ ] multi-parent events, dedup and zstd
   - [ ] processors
@@ -3882,7 +3882,8 @@ Each item below gets its own plan once v0 ships and the single-agent baseline in
   - [ ] run diff
   - [ ] `slaterun test` and `--tools recorded`, including an assertion that a run audits clean (F4)
   - [ ] trust labels
-  - [ ] OS sandbox and egress proxy
+  - [x] OS sandbox: env scrubbing, macOS Seatbelt (`sandbox-exec`) and Linux Landlock + seccomp (`fs: workspace-write | read-only | off`, `net: deny | allow`)
+  - [ ] loopback egress proxy (domain-level network allowlist)
   - [ ] OTel export
   - [ ] critical path
 - **When a real run hits the context window:**

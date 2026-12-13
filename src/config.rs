@@ -17,6 +17,8 @@ pub struct Config {
     pub board: Kinds,
     #[serde(default)]
     pub functions: BTreeMap<String, FunctionCfg>,
+    #[serde(default)]
+    pub sandbox: SandboxCfg,
     pub agents: BTreeMap<String, AgentCfg>,
     pub run: RunCfg,
     #[serde(skip)]
@@ -52,6 +54,55 @@ pub struct ProviderCfg {
     pub api_key_env: Option<String>,
     #[serde(default)]
     pub responses: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SandboxFs {
+    #[default]
+    WorkspaceWrite,
+    ReadOnly,
+    Off,
+}
+
+impl std::fmt::Display for SandboxFs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SandboxFs::WorkspaceWrite => f.write_str("workspace-write"),
+            SandboxFs::ReadOnly => f.write_str("read-only"),
+            SandboxFs::Off => f.write_str("off"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SandboxNet {
+    #[default]
+    Deny,
+    Allow,
+}
+
+impl std::fmt::Display for SandboxNet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SandboxNet::Deny => f.write_str("deny"),
+            SandboxNet::Allow => f.write_str("allow"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxCfg {
+    #[serde(default)]
+    pub fs: SandboxFs,
+    #[serde(default)]
+    pub net: SandboxNet,
+    #[serde(default)]
+    pub env: Vec<String>,
+    #[serde(default)]
+    pub writable: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize)]
@@ -134,6 +185,14 @@ pub enum Toolset {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ViewCfg {
+    pub max: usize,
+    #[serde(default)]
+    pub pin: Vec<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentCfg {
@@ -148,6 +207,10 @@ pub struct AgentCfg {
     pub reads: Vec<String>,
     #[serde(default)]
     pub writes: Vec<String>,
+    #[serde(default)]
+    pub view: Option<ViewCfg>,
+    #[serde(default)]
+    pub sandbox: Option<SandboxCfg>,
     #[serde(default)]
     pub toolsets: Vec<Toolset>,
     #[serde(default)]
@@ -201,9 +264,30 @@ pub fn parse(text: &str, base_dir: &Path) -> Result<Config> {
     Ok(cfg)
 }
 
+impl Config {
+    /// Effective sandbox policy for `agent`: agent override if present, else top-level default.
+    pub fn sandbox_for<'a>(&'a self, agent: &'a AgentCfg) -> &'a SandboxCfg {
+        agent.sandbox.as_ref().unwrap_or(&self.sandbox)
+    }
+}
+
+fn validate_sandbox(scope: &str, sb: &SandboxCfg, errs: &mut Vec<String>) {
+    for var in &sb.env {
+        if var.is_empty() || var.contains('=') || var.contains('\0') {
+            errs.push(format!("{scope}: invalid env variable name `{var}`"));
+        }
+    }
+    for p in &sb.writable {
+        if p.as_os_str().is_empty() {
+            errs.push(format!("{scope}: `writable` path must not be empty"));
+        }
+    }
+}
+
 /// All semantic errors at once; empty means valid.
 pub fn validate(cfg: &Config) -> Vec<String> {
     let mut errs = Vec::new();
+    validate_sandbox("sandbox", &cfg.sandbox, &mut errs);
     let known = |k: &str| cfg.board.contains_key(k);
     for (model, p) in &cfg.models {
         for (field, v) in [("input", p.input), ("output", p.output)] {
@@ -238,6 +322,19 @@ pub fn validate(cfg: &Config) -> Vec<String> {
         }
         if a.timeout_secs == 0 {
             errs.push(format!("agent `{name}`: `timeout_secs` must be at least 1"));
+        }
+        if let Some(v) = &a.view {
+            if v.max == 0 {
+                errs.push(format!("agent `{name}`: `view.max` must be at least 1"));
+            }
+            for k in &v.pin {
+                if !known(k) {
+                    errs.push(format!("agent `{name}`: unknown kind `{k}`"));
+                }
+            }
+        }
+        if let Some(sb) = &a.sandbox {
+            validate_sandbox(&format!("agent `{name}` sandbox"), sb, &mut errs);
         }
         let kinds = std::iter::once(a.on.kind())
             .chain(a.reads.iter().map(String::as_str))
@@ -287,10 +384,10 @@ pub fn validate(cfg: &Config) -> Vec<String> {
             errs.push(format!("run.post `{kind}`: {e}"));
         }
     }
-    if let Some(u) = &cfg.run.until {
-        if !known(u) {
-            errs.push(format!("run.until: unknown kind `{u}`"));
-        }
+    if let Some(u) = &cfg.run.until
+        && !known(u)
+    {
+        errs.push(format!("run.until: unknown kind `{u}`"));
     }
     errs
 }

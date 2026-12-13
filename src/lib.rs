@@ -7,6 +7,7 @@ pub mod check;
 pub mod config;
 pub mod effects;
 pub mod provider;
+pub mod sandbox;
 pub mod scheduler;
 pub mod script;
 pub mod tools;

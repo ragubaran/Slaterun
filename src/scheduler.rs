@@ -79,11 +79,12 @@ async fn drive(cfg: &Config, log: &Log, run_id: &str, mode: Mode) -> Result<Stri
             if let Toolset::Mcp { command, args, approve } = ts {
                 let slot = mcp.reserve();
                 let base = cfg.base_dir.as_path();
+                let sb = cfg.sandbox_for(agent);
                 let m = &mut mcp;
                 let request = json!({"command": command, "args": args});
                 let (_, value) = effects
                     .run(log, run_id, "mcp.list", Some(name.as_str()), request, move || {
-                        Mcp::connect(m, slot, command, args, base)
+                        Mcp::connect(m, slot, command, args, base, sb)
                     })
                     .await?;
                 let tools: Vec<ToolDef> = serde_json::from_value(value)?;

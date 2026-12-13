@@ -184,6 +184,17 @@
   }
   .stat-hint { color: var(--muted); font-size: 11.5px; }
 
+  /* audit panel */
+  .audit-card { padding: 14px 16px; display: grid; gap: 10px; }
+  .audit-card[hidden] { display: none; }
+  .audit-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .audit-head h2 { margin: 0; font-size: 14px; font-weight: 600; }
+  .audit-summary { color: var(--muted); font: 400 11.5px/1.4 var(--mono); }
+  .audit-group { display: grid; gap: 4px; }
+  .audit-group-title { font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+  .audit-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+  .audit-item { font: 400 12px/1.45 var(--mono); color: var(--fg-2); padding: 6px 10px; border-radius: 6px; background: var(--surface-2); border-left: 3px solid var(--k, var(--muted)); word-break: break-word; }
+
   /* events panel */
   .panel-head { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 14px 16px; border-bottom: 1px solid var(--line); }
   .panel-head h2 { margin: 0; font-size: 14px; font-weight: 600; }
@@ -323,6 +334,7 @@
 
   <div class="content">
     <section class="stats" id="stats" aria-label="Run overview"></section>
+    <section class="card audit-card" id="audit" hidden aria-label="Run audit"></section>
 
     <section class="card" aria-labelledby="events-h">
       <div class="panel-head">
@@ -378,6 +390,7 @@ let runs = [];
 let current = null;
 let currentEvents = [];
 let currentLimits = { usd: null, steps: null };
+let currentAudit = null;
 let t0 = null;
 let source = null;
 const hiddenKinds = new Set();
@@ -518,7 +531,10 @@ function addEvents(batch) {
     li.append(head, body);
     $("events").append(li);
   }
-  if (batch.length) { renderStats(); renderFilters(); applyFilters(); }
+  if (batch.length) {
+    renderStats(); renderFilters(); applyFilters();
+    if (current && batch.some((e) => e.kind === "run.end")) loadAudit(current.run_id);
+  }
 }
 
 function applyFilters() {
@@ -543,10 +559,50 @@ function renderHeader() {
   badge.lastElementChild.textContent = current ? current.status + (current.replay_of ? " · replay" : current.resumed_from ? " · resume" : "") : "";
 }
 
+// ---------- Audit ----------
+function renderAudit() {
+  const box = $("audit");
+  if (!current || !currentAudit) { box.hidden = true; box.replaceChildren(); return; }
+  box.hidden = false;
+  const a = currentAudit;
+  const head = el("div", "audit-head");
+  head.append(el("h2", "", "Audit"));
+  const pill = el("span", "badge", a.clean ? "clean" : "findings");
+  pill.style.setProperty("--c", a.clean ? "var(--ok)" : "var(--bad)");
+  head.append(pill, el("span", "audit-summary", a.summary || ""));
+  const nodes = [head];
+  const group = (title, items, color) => {
+    if (!items || !items.length) return;
+    const g = el("div", "audit-group");
+    g.append(el("div", "audit-group-title", title));
+    const ul = el("ul", "audit-list");
+    for (const text of items) {
+      const li = el("li", "audit-item", text);
+      li.style.setProperty("--k", color);
+      ul.append(li);
+    }
+    g.append(ul);
+    nodes.push(g);
+  };
+  if (a.completion) group("Completion", [a.completion], "var(--warn)");
+  group("Unresolved failures", a.failures, "var(--bad)");
+  group("Repeated work", a.repeated, "var(--info)");
+  box.replaceChildren(...nodes);
+}
+
 // ---------- Live data ----------
 async function loadBudget(runId) {
   currentLimits = await (await fetch("/api/runs/" + encodeURIComponent(runId) + "/budget")).json();
   renderStats();
+}
+
+async function loadAudit(runId) {
+  try {
+    const resp = await fetch("/api/runs/" + encodeURIComponent(runId) + "/audit");
+    if (!resp.ok) { currentAudit = null; renderAudit(); return; }
+    const data = await resp.json();
+    if (current && current.run_id === runId) { currentAudit = data; renderAudit(); }
+  } catch { currentAudit = null; renderAudit(); }
 }
 
 function select(run) {
@@ -555,13 +611,16 @@ function select(run) {
   currentEvents = [];
   t0 = null;
   currentLimits = { usd: null, steps: null };
+  currentAudit = null;
   $("events").replaceChildren();
   renderHeader();
   renderStats();
+  renderAudit();
   renderFilters();
   applyFilters();
   renderRuns();
   loadBudget(run.run_id);
+  loadAudit(run.run_id);
   source = new EventSource("/api/runs/" + encodeURIComponent(run.run_id) + "/stream");
   source.onmessage = (m) => addEvents(JSON.parse(m.data));
 }

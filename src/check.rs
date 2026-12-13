@@ -1,4 +1,4 @@
-use crate::config::Config;
+use crate::config::{Config, SandboxFs};
 use crate::tools::BUILTIN_TOOL_NAMES;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -13,6 +13,15 @@ pub fn check(cfg: &Config) -> Report {
     for name in cfg.functions.keys() {
         if BUILTIN_TOOL_NAMES.contains(&name.as_str()) {
             report.warnings.push(format!("function `{name}` collides with the built-in tool of the same name"));
+        }
+    }
+    if cfg.sandbox.fs == SandboxFs::Off {
+        report.warnings.push("sandbox.fs is `off`; shell, functions, scripts and MCP servers can write anywhere".into());
+    } else {
+        for (name, a) in &cfg.agents {
+            if a.sandbox.as_ref().is_some_and(|s| s.fs == SandboxFs::Off) {
+                report.warnings.push(format!("agent `{name}` sets sandbox.fs to `off`; its commands can write anywhere"));
+            }
         }
     }
     for kind in cfg.board.keys() {
@@ -156,5 +165,16 @@ run:
         let yaml = "board: {a: {}}\nfunctions:\n  think: { description: x, run: [./x] }\nagents:\n  echo: { model: ollama/m, on: a, writes: [] }\nrun: {}\n";
         let r = check(&parse(yaml, Path::new(".")).unwrap());
         assert!(r.warnings.contains(&"function `think` collides with the built-in tool of the same name".to_string()), "{:?}", r.warnings);
+    }
+
+    #[test]
+    fn sandbox_off_is_a_warning_globally_or_per_agent() {
+        let global = "sandbox: { fs: off }\nboard: {a: {}}\nagents:\n  echo: { model: ollama/m, on: a, writes: [] }\nrun: {}\n";
+        let r = check(&parse(global, Path::new(".")).unwrap());
+        assert!(r.warnings.iter().any(|w| w.contains("sandbox.fs is `off`")), "{:?}", r.warnings);
+
+        let per_agent = "board: {a: {}}\nagents:\n  echo: { model: ollama/m, on: a, writes: [], sandbox: { fs: off } }\nrun: {}\n";
+        let r = check(&parse(per_agent, Path::new(".")).unwrap());
+        assert!(r.warnings.iter().any(|w| w.contains("agent `echo` sets sandbox.fs to `off`")), "{:?}", r.warnings);
     }
 }

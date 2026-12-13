@@ -1,6 +1,6 @@
 use crate::board::{Fields, schema_for};
 use crate::canon::canonical;
-use crate::config::{AgentCfg, Approve, Config, FunctionCfg, Toolset};
+use crate::config::{AgentCfg, Approve, Config, FunctionCfg, SandboxCfg, SandboxFs, Toolset};
 use crate::mcp::Mcp;
 use crate::provider::ToolDef;
 use crate::script::run_cmd;
@@ -11,9 +11,9 @@ use std::path::{Component, Path, PathBuf};
 
 const SHELL_TIMEOUT_SECS: u64 = 120;
 
-/// Tool names every agent may get from `post` or a built-in toolset; a function sharing one of
+/// Tool names every agent may get from `post`, `read_entry`, or a built-in toolset; a function sharing one of
 /// these names collides with it as soon as both land on the same agent.
-pub const BUILTIN_TOOL_NAMES: [&str; 5] = ["post", "think", "read_file", "write_file", "shell"];
+pub const BUILTIN_TOOL_NAMES: [&str; 6] = ["post", "read_entry", "think", "read_file", "write_file", "shell"];
 
 #[derive(Debug, Clone)]
 enum ToolImpl {
@@ -46,6 +46,7 @@ pub struct ListedMcp {
 pub struct AgentTools {
     pub defs: Vec<ToolDef>,
     impls: BTreeMap<String, ToolImpl>,
+    sandbox: SandboxCfg,
 }
 
 pub fn post_def(writes: &[String]) -> ToolDef {
@@ -63,15 +64,30 @@ pub fn post_def(writes: &[String]) -> ToolDef {
     }
 }
 
+pub fn read_entry_def() -> ToolDef {
+    ToolDef {
+        name: "read_entry".into(),
+        description: "Read one board entry by its entry number `n`.".into(),
+        schema: json!({
+            "type": "object",
+            "properties": {"n": {"type": "integer"}},
+            "required": ["n"],
+        }),
+    }
+}
+
 fn def(name: &str, description: &str, fields: Value) -> ToolDef {
     let fields: Fields = serde_json::from_value(fields).expect("built-in tool fields");
     ToolDef { name: name.into(), description: description.into(), schema: schema_for(&fields) }
 }
 
-/// Tool list for one model agent: `post`, then toolsets in config order, then functions.
+/// Tool list for one model agent: `post`, optional `read_entry`, then toolsets in config order, then functions.
 pub fn build(cfg: &Config, agent: &AgentCfg, mcp: &[ListedMcp]) -> Result<AgentTools> {
-    let mut t = AgentTools::default();
+    let mut t = AgentTools { sandbox: cfg.sandbox_for(agent).clone(), ..Default::default() };
     t.add(post_def(&agent.writes), None)?;
+    if agent.view.is_some() {
+        t.add(read_entry_def(), None)?;
+    }
     let mut listed = mcp.iter();
     for ts in &agent.toolsets {
         match ts {
@@ -148,6 +164,9 @@ impl AgentTools {
                     Err(e) => (format!("read failed: {e}"), true),
                 },
             },
+            ToolImpl::WriteFile(_) if self.sandbox.fs == SandboxFs::ReadOnly => {
+                ("denied by sandbox (fs: read-only)".into(), true)
+            }
             ToolImpl::WriteFile(_) => match scoped(base, &s("path")) {
                 Err(e) => (e, true),
                 Ok(p) => {
@@ -161,9 +180,9 @@ impl AgentTools {
                 }
             },
             ToolImpl::Shell(_) => {
-                run_cmd(&["sh".to_string(), "-c".to_string(), s("command")], base, None, SHELL_TIMEOUT_SECS).await
+                run_cmd(&["sh".to_string(), "-c".to_string(), s("command")], base, None, SHELL_TIMEOUT_SECS, &self.sandbox).await
             }
-            ToolImpl::Function(f) => run_cmd(&f.run, base, Some(canonical(args)), f.timeout_secs).await,
+            ToolImpl::Function(f) => run_cmd(&f.run, base, Some(canonical(args)), f.timeout_secs, &self.sandbox).await,
             ToolImpl::Mcp { slot, .. } => mcp.call(*slot, name, args).await.unwrap_or_else(|e| (format!("{e:#}"), true)),
         };
         Ok(result(output, is_error, approved_by))
@@ -174,13 +193,31 @@ fn result(output: String, is_error: bool, approved_by: &str) -> Value {
     json!({"output": output, "is_error": is_error, "approved_by": approved_by})
 }
 
-/// Relative paths without `..` only. Symlinks are not resolved; the OS sandbox closes that in v2.
+/// Relative paths inside `base` only; rejects `..`, absolute paths and symlinks escaping `base`.
 pub fn scoped(base: &Path, rel: &str) -> Result<PathBuf, String> {
     let p = Path::new(rel);
-    if rel.is_empty() || p.is_absolute() || p.components().any(|c| matches!(c, Component::ParentDir)) {
+    if rel.is_empty()
+        || p.is_absolute()
+        || p.components().any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+    {
         return Err(format!("path `{rel}` must be relative and stay inside the project"));
     }
-    Ok(base.join(p))
+    let root = base.canonicalize().map_err(|e| format!("cannot resolve project directory: {e}"))?;
+    let target = root.join(p);
+    let mut cur = target.as_path();
+    loop {
+        if std::fs::symlink_metadata(cur).is_ok() {
+            let resolved = cur
+                .canonicalize()
+                .map_err(|_| format!("path `{rel}` must be relative and stay inside the project"))?;
+            if !resolved.starts_with(&root) {
+                return Err(format!("path `{rel}` escapes the project via symlink"));
+            }
+            let tail = target.strip_prefix(cur).expect("cur is an ancestor of target");
+            return Ok(if tail.as_os_str().is_empty() { resolved } else { resolved.join(tail) });
+        }
+        cur = cur.parent().ok_or_else(|| format!("path `{rel}` must be relative and stay inside the project"))?;
+    }
 }
 
 /// `ask` policy: prompt on stderr, read y/N from stdin. No terminal means deny.
@@ -275,5 +312,64 @@ run: {}
         let mut agent = cfg.agents["a"].clone();
         agent.toolsets.push(Toolset::Mcp { command: "x".into(), args: vec![], approve: Approve::Auto });
         assert!(build(&cfg, &agent, &[dup]).unwrap_err().to_string().contains("duplicate tool name `think`"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn symlinks_escaping_project_are_rejected() {
+        use std::os::unix::fs::symlink;
+        let (dir, _c, t) = setup();
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret.txt");
+        std::fs::write(&secret, "top-secret").unwrap();
+
+        let base = dir.path();
+        symlink(&secret, base.join("escape_file.txt")).unwrap();
+        symlink(outside.path(), base.join("escape_dir")).unwrap();
+        symlink(outside.path().join("nonexistent.txt"), base.join("dangling.txt")).unwrap();
+        std::fs::write(base.join("inside.txt"), "ok").unwrap();
+        symlink(base.join("inside.txt"), base.join("ok_link.txt")).unwrap();
+
+        let m = Mcp::default();
+        // Reading a symlink pointing outside must fail.
+        let r = t.exec(&m, base, "read_file", &json!({"path": "escape_file.txt"})).await.unwrap();
+        assert_eq!(r["is_error"], true);
+        // Writing through a symlinked directory pointing outside must fail.
+        let r = t
+            .exec(&m, base, "write_file", &json!({"path": "escape_dir/sub/pwn.txt", "content": "x"}))
+            .await
+            .unwrap();
+        assert_eq!(r["is_error"], true);
+        assert!(!outside.path().join("sub/pwn.txt").exists());
+        // Writing through a dangling symlink pointing outside must fail.
+        let r = t.exec(&m, base, "write_file", &json!({"path": "dangling.txt", "content": "x"})).await.unwrap();
+        assert_eq!(r["is_error"], true);
+        assert!(!outside.path().join("nonexistent.txt").exists());
+        // Symlink staying inside the project is allowed.
+        let r = t.exec(&m, base, "read_file", &json!({"path": "ok_link.txt"})).await.unwrap();
+        assert_eq!(r["is_error"], false);
+        assert_eq!(r["output"], "ok");
+    }
+
+    #[tokio::test]
+    async fn read_only_sandbox_blocks_builtin_write_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let yaml = r#"
+sandbox: { fs: read-only }
+board: { q: {} }
+agents:
+  a:
+    model: ollama/m
+    on: q
+    writes: [q]
+    toolsets: [{ type: fs, approve: auto }]
+run: {}
+"#;
+        let cfg = parse(yaml, dir.path()).unwrap();
+        let tools = build(&cfg, &cfg.agents["a"], &[]).unwrap();
+        let r = tools.exec(&Mcp::default(), dir.path(), "write_file", &json!({"path": "a.txt", "content": "x"})).await.unwrap();
+        assert_eq!(r["is_error"], true);
+        assert!(r["output"].as_str().unwrap().contains("read-only"));
+        assert!(!dir.path().join("a.txt").exists());
     }
 }

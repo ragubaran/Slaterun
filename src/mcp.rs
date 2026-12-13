@@ -1,3 +1,4 @@
+use crate::config::SandboxCfg;
 use crate::provider::ToolDef;
 use anyhow::{Context, Result, anyhow};
 use rmcp::ServiceExt;
@@ -20,10 +21,10 @@ impl Mcp {
         self.servers.len() - 1
     }
 
-    /// Starts the server for `slot` and returns its tools as a JSON array of `ToolDef`.
-    pub async fn connect(&mut self, slot: usize, command: &str, args: &[String], cwd: &Path) -> Result<Value> {
-        let mut cmd = tokio::process::Command::new(command);
-        cmd.args(args).current_dir(cwd);
+    /// Starts the server for `slot` under `sb` and returns its tools as a JSON array of `ToolDef`.
+    pub async fn connect(&mut self, slot: usize, command: &str, args: &[String], cwd: &Path, sb: &SandboxCfg) -> Result<Value> {
+        let cmd = crate::sandbox::command(command, args, cwd, sb)
+            .with_context(|| format!("prepare sandbox for MCP server {command}"))?;
         let transport = TokioChildProcess::new(cmd).with_context(|| format!("start MCP server {command}"))?;
         let service = ().serve(transport).await.with_context(|| format!("initialize MCP server {command}"))?;
         let tools = service.list_all_tools().await.context("list MCP tools")?;
@@ -94,7 +95,8 @@ mod tests {
         let parts: Vec<String> = cmd.split_whitespace().map(str::to_string).collect();
         let mut m = Mcp::default();
         let slot = m.reserve();
-        let listed = m.connect(slot, &parts[0], &parts[1..], Path::new(".")).await.unwrap();
+        let sb = SandboxCfg { net: crate::config::SandboxNet::Allow, ..Default::default() };
+        let listed = m.connect(slot, &parts[0], &parts[1..], Path::new("."), &sb).await.unwrap();
         let defs: Vec<ToolDef> = serde_json::from_value(listed).unwrap();
         let echo = defs.iter().find(|d| d.name == "echo").expect("server-everything has an echo tool");
         let (out, err) = m.call(slot, &echo.name, &json!({"message": "hi"})).await.unwrap();
