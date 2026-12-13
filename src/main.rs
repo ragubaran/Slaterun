@@ -61,7 +61,7 @@ async fn real_main(cli: Cli) -> Result<ExitCode> {
             for w in &report.warnings {
                 println!("warning: {w}");
             }
-            println!("note: v0 has no sandbox; shell, functions, scripts and MCP servers run with your permissions");
+            println!("sandbox: fs={}, net={}", cfg.sandbox.fs, cfg.sandbox.net);
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Run { file } => {
@@ -141,3 +141,7 @@ async fn real_main(cli: Cli) -> Result<ExitCode> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/main.rs"]
+mod tests;

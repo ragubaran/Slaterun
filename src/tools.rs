@@ -1,6 +1,6 @@
 use crate::board::{Fields, schema_for};
 use crate::canon::canonical;
-use crate::config::{AgentCfg, Approve, Config, FunctionCfg, Toolset};
+use crate::config::{AgentCfg, Approve, Config, FunctionCfg, SandboxCfg, SandboxFs, Toolset};
 use crate::mcp::Mcp;
 use crate::provider::ToolDef;
 use crate::script::run_cmd;
@@ -11,9 +11,9 @@ use std::path::{Component, Path, PathBuf};
 
 const SHELL_TIMEOUT_SECS: u64 = 120;
 
-/// Tool names every agent may get from `post` or a built-in toolset; a function sharing one of
+/// Tool names every agent may get from `post`, `read_entry`, or a built-in toolset; a function sharing one of
 /// these names collides with it as soon as both land on the same agent.
-pub const BUILTIN_TOOL_NAMES: [&str; 5] = ["post", "think", "read_file", "write_file", "shell"];
+pub const BUILTIN_TOOL_NAMES: [&str; 6] = ["post", "read_entry", "think", "read_file", "write_file", "shell"];
 
 #[derive(Debug, Clone)]
 enum ToolImpl {
@@ -46,6 +46,7 @@ pub struct ListedMcp {
 pub struct AgentTools {
     pub defs: Vec<ToolDef>,
     impls: BTreeMap<String, ToolImpl>,
+    sandbox: SandboxCfg,
 }
 
 pub fn post_def(writes: &[String]) -> ToolDef {
@@ -63,15 +64,30 @@ pub fn post_def(writes: &[String]) -> ToolDef {
     }
 }
 
+pub fn read_entry_def() -> ToolDef {
+    ToolDef {
+        name: "read_entry".into(),
+        description: "Read one board entry by its entry number `n`.".into(),
+        schema: json!({
+            "type": "object",
+            "properties": {"n": {"type": "integer"}},
+            "required": ["n"],
+        }),
+    }
+}
+
 fn def(name: &str, description: &str, fields: Value) -> ToolDef {
     let fields: Fields = serde_json::from_value(fields).expect("built-in tool fields");
     ToolDef { name: name.into(), description: description.into(), schema: schema_for(&fields) }
 }
 
-/// Tool list for one model agent: `post`, then toolsets in config order, then functions.
+/// Tool list for one model agent: `post`, optional `read_entry`, then toolsets in config order, then functions.
 pub fn build(cfg: &Config, agent: &AgentCfg, mcp: &[ListedMcp]) -> Result<AgentTools> {
-    let mut t = AgentTools::default();
+    let mut t = AgentTools { sandbox: cfg.sandbox_for(agent).clone(), ..Default::default() };
     t.add(post_def(&agent.writes), None)?;
+    if agent.view.is_some() {
+        t.add(read_entry_def(), None)?;
+    }
     let mut listed = mcp.iter();
     for ts in &agent.toolsets {
         match ts {
@@ -148,6 +164,9 @@ impl AgentTools {
                     Err(e) => (format!("read failed: {e}"), true),
                 },
             },
+            ToolImpl::WriteFile(_) if self.sandbox.fs == SandboxFs::ReadOnly => {
+                ("denied by sandbox (fs: read-only)".into(), true)
+            }
             ToolImpl::WriteFile(_) => match scoped(base, &s("path")) {
                 Err(e) => (e, true),
                 Ok(p) => {
@@ -161,9 +180,9 @@ impl AgentTools {
                 }
             },
             ToolImpl::Shell(_) => {
-                run_cmd(&["sh".to_string(), "-c".to_string(), s("command")], base, None, SHELL_TIMEOUT_SECS).await
+                run_cmd(&["sh".to_string(), "-c".to_string(), s("command")], base, None, SHELL_TIMEOUT_SECS, &self.sandbox).await
             }
-            ToolImpl::Function(f) => run_cmd(&f.run, base, Some(canonical(args)), f.timeout_secs).await,
+            ToolImpl::Function(f) => run_cmd(&f.run, base, Some(canonical(args)), f.timeout_secs, &self.sandbox).await,
             ToolImpl::Mcp { slot, .. } => mcp.call(*slot, name, args).await.unwrap_or_else(|e| (format!("{e:#}"), true)),
         };
         Ok(result(output, is_error, approved_by))
@@ -174,13 +193,31 @@ fn result(output: String, is_error: bool, approved_by: &str) -> Value {
     json!({"output": output, "is_error": is_error, "approved_by": approved_by})
 }
 
-/// Relative paths without `..` only. Symlinks are not resolved; the OS sandbox closes that in v2.
+/// Relative paths inside `base` only; rejects `..`, absolute paths and symlinks escaping `base`.
 pub fn scoped(base: &Path, rel: &str) -> Result<PathBuf, String> {
     let p = Path::new(rel);
-    if rel.is_empty() || p.is_absolute() || p.components().any(|c| matches!(c, Component::ParentDir)) {
+    if rel.is_empty()
+        || p.is_absolute()
+        || p.components().any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+    {
         return Err(format!("path `{rel}` must be relative and stay inside the project"));
     }
-    Ok(base.join(p))
+    let root = base.canonicalize().map_err(|e| format!("cannot resolve project directory: {e}"))?;
+    let target = root.join(p);
+    let mut cur = target.as_path();
+    loop {
+        if std::fs::symlink_metadata(cur).is_ok() {
+            let resolved = cur
+                .canonicalize()
+                .map_err(|_| format!("path `{rel}` must be relative and stay inside the project"))?;
+            if !resolved.starts_with(&root) {
+                return Err(format!("path `{rel}` escapes the project via symlink"));
+            }
+            let tail = target.strip_prefix(cur).expect("cur is an ancestor of target");
+            return Ok(if tail.as_os_str().is_empty() { resolved } else { resolved.join(tail) });
+        }
+        cur = cur.parent().ok_or_else(|| format!("path `{rel}` must be relative and stay inside the project"))?;
+    }
 }
 
 /// `ask` policy: prompt on stderr, read y/N from stdin. No terminal means deny.
@@ -202,78 +239,5 @@ async fn ask_user(name: &str, args: &Value) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::parse;
-
-    const CFG: &str = r#"
-board: { finding: { claim: string } }
-functions:
-  echo: { description: Echo args., input: { msg: string }, run: [sh, -c, cat] }
-  blocked: { description: No., run: [sh, -c, "echo never"], approve: deny }
-agents:
-  a:
-    model: ollama/m
-    on: finding
-    writes: [finding]
-    toolsets: [{ type: think }, { type: fs, approve: auto }, { type: shell, approve: auto }]
-    functions: [echo, blocked]
-run: {}
-"#;
-
-    fn setup() -> (tempfile::TempDir, Config, AgentTools) {
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = parse(CFG, dir.path()).unwrap();
-        let tools = build(&cfg, &cfg.agents["a"], &[]).unwrap();
-        (dir, cfg, tools)
-    }
-
-    #[test]
-    fn builds_defs_in_order() {
-        let (_d, _c, t) = setup();
-        let names: Vec<_> = t.defs.iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, ["post", "think", "read_file", "write_file", "shell", "echo", "blocked"]);
-        assert_eq!(t.defs[0].schema["properties"]["kind"]["enum"], json!(["finding"]));
-        assert_eq!(t.defs[5].schema["required"], json!(["msg"]));
-    }
-
-    #[tokio::test]
-    async fn runs_builtins_functions_and_policies() {
-        let (dir, _c, t) = setup();
-        let m = Mcp::default();
-        let base = dir.path();
-        let r = t.exec(&m, base, "think", &json!({"thought": "x"})).await.unwrap();
-        assert_eq!(r, json!({"output": "ok", "is_error": false, "approved_by": "policy"}));
-        let r = t.exec(&m, base, "write_file", &json!({"path": "out/a.txt", "content": "hello"})).await.unwrap();
-        assert_eq!(r["is_error"], false);
-        let r = t.exec(&m, base, "read_file", &json!({"path": "out/a.txt"})).await.unwrap();
-        assert_eq!(r["output"], "hello");
-        for bad in ["../etc/passwd", "/etc/passwd", ""] {
-            let r = t.exec(&m, base, "read_file", &json!({"path": bad})).await.unwrap();
-            assert_eq!(r["is_error"], true, "{bad}");
-        }
-        let r = t.exec(&m, base, "shell", &json!({"command": "printf hi"})).await.unwrap();
-        assert_eq!(r["output"], "hi");
-        let r = t.exec(&m, base, "echo", &json!({"msg": "yo"})).await.unwrap();
-        assert_eq!(r["output"], "{\"msg\":\"yo\"}");
-        let r = t.exec(&m, base, "blocked", &json!({})).await.unwrap();
-        assert_eq!(r, json!({"output": "denied by policy", "is_error": true, "approved_by": "policy"}));
-        let r = t.exec(&m, base, "nope", &json!({})).await.unwrap();
-        assert_eq!(r["is_error"], true);
-        let r = t.exec(&m, base, "think", &json!({"_invalid_json": "x"})).await.unwrap();
-        assert_eq!(r["output"], "arguments were not valid JSON");
-    }
-
-    #[test]
-    fn duplicate_tool_names_fail() {
-        let (_d, cfg, _t) = setup();
-        let dup = ListedMcp {
-            slot: 0,
-            approve: Approve::Auto,
-            tools: vec![ToolDef { name: "think".into(), description: String::new(), schema: json!({}) }],
-        };
-        let mut agent = cfg.agents["a"].clone();
-        agent.toolsets.push(Toolset::Mcp { command: "x".into(), args: vec![], approve: Approve::Auto });
-        assert!(build(&cfg, &agent, &[dup]).unwrap_err().to_string().contains("duplicate tool name `think`"));
-    }
-}
+#[path = "tests/tools.rs"]
+mod tests;

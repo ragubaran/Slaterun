@@ -8,3 +8,8 @@
 *.db-wal
 *.db-shm
 /docs/
+# Remote cloud build & Mutagen config
+.cloud/
+mutagen.yml
+mutagen.yml.lock
+.mcp.json

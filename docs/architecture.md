@@ -50,9 +50,10 @@ v0 is one Rust crate, `slaterun`, with a library and a binary. It runs one async
 | `src/effects.rs` | `Mode`, `Recorded`, `Effects::run` | log, canon |
 | `src/budget.rs` | reserve and settle | config, provider (`Usage`) |
 | `src/loops.rs` | repeat counter | canon |
-| `src/script.rs` | `run_cmd`: spawn, stdin, timeout, output cap | – |
-| `src/tools.rs` | `AgentTools`: tool definitions, execution, approvals | config, board, script, mcp, provider (`ToolDef`) |
-| `src/mcp.rs` | `Mcp`: connect, list and call over rmcp | provider (`ToolDef`) |
+| `src/sandbox.rs` | env scrubbing, macOS Seatbelt (`sandbox-exec`), Linux Landlock + seccomp | config, libc |
+| `src/script.rs` | `run_cmd`: sandboxed spawn, stdin, timeout, output cap | config, sandbox |
+| `src/tools.rs` | `AgentTools`: tool definitions, symlink-safe `fs`, execution, approvals | config, board, script, mcp, provider (`ToolDef`) |
+| `src/mcp.rs` | `Mcp`: sandboxed connect, list and call over rmcp | config, sandbox, provider (`ToolDef`) |
 | `src/agent.rs` | `Ctx`, `model_step`, `script_step`, `post` | everything above |
 | `src/scheduler.rs` | `run`, `replay`, `resume`, `Outcome` | agent, effects, log |
 | `src/ui.rs`, `src/ui/index.html` | HTTP API, SSE, single-page viewer | log |
@@ -124,8 +125,8 @@ The replay goes through the same code path as a live run. The only difference is
 | Boundary | What crosses it | v0 control |
 |---|---|---|
 | Network to providers | request bodies, API keys in headers | keys come from the environment at send time; never logged |
-| Child processes (shell, functions, scripts) | JSON on stdin, text on stdout and stderr | approvals, timeouts, output cap; no sandbox until v2 |
-| MCP servers | MCP JSON-RPC over stdio | approvals; listing and calls recorded |
+| Child processes (shell, functions, scripts) | JSON on stdin, text on stdout and stderr | env scrubbing, OS sandbox (`workspace-write` + `net: deny` default via Seatbelt / Landlock + seccomp), approvals, timeouts, output cap |
+| MCP servers | MCP JSON-RPC over stdio | env scrubbing, OS sandbox, approvals; listing and calls recorded |
 | Local browser | event JSON | bound to 127.0.0.1; rendered with `textContent` |
 
 ## 8. Dependencies
@@ -162,4 +163,4 @@ No GPL or LGPL. v1 adds `cargo deny` to CI to enforce this.
 | Processors (v1) | middleware around `Effects::run`, with before and after events |
 | Fork (v1) | `Mode::Replay` with a stop point that switches to `Mode::Live` |
 | Breakpoints (v2) | `Log::append` consults a predicate and waits on a resume channel |
-| Sandbox (v2) | `script::run_cmd` and the shell tool spawn through a sandbox helper (Landlock and seccomp, or Seatbelt) |
+| Egress proxy (v2) | loopback HTTP/HTTPS proxy with domain allowlist when `net` needs per-host rules |

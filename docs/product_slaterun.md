@@ -4,9 +4,9 @@ _Written for the release lead. Status as of 2026-11-01, checked against `main` a
 
 ## At a glance
 - **What it is:** an open-source agent runtime shipped as one Rust binary. Agents coordinate on a shared board, and every step is written to a hash-chained log you can watch live, replay exactly and inspect in a local web viewer.
-- **Where it is:** v0 ("easy mode") is feature-complete and merged to `main`. All 54 tests pass. The crate is at version `0.0.1`.
-- **What is not done:** nothing has been released. There is no public repository, no CI, no tag, no crates.io publish. An example config exists since 2026-11-07 (`examples/verified-answer.yaml`). Live model providers are not covered by automated tests.
-- **Biggest known limitation:** no sandbox. Shell commands, scripts, functions and MCP servers run with the user's own permissions. This must be stated prominently in release notes.
+- **Where it is:** v0 ("easy mode") is feature-complete on `main`; `feat/harness-lessons` adds F1 (`examples/verified-answer.yaml` + `check` warning), F2 (compaction by offloading + `read_entry`), F3 (`interrupted` + `slaterun resume`), F4 (`slaterun audit` + UI panel), the OS sandbox (`src/sandbox.rs`: env scrubbing, macOS Seatbelt, Linux Landlock + seccomp), symlink-escape protection in file tools, and GitHub Actions CI. All 76 tests pass. The crate is at version `0.0.1`.
+- **What is not done:** nothing has been released to crates.io or tagged yet. Live model providers are not covered by automated tests.
+- **Biggest known limitation:** network sandboxing is currently binary (`net: deny | allow`); per-domain allowlisting via a loopback egress proxy arrives in v2.
 
 ## 1. The product
 
@@ -81,6 +81,7 @@ Replay, diff, trace-to-test and loop detection each exist somewhere in the marke
 | **Prompt caching** | Stable prompt layout and `prompt_cache_key` per agent; Anthropic cache breakpoints. Cost tracking prices cached tokens separately. |
 | **Tools** | Built-in `think`, `read_file`, `write_file` and `shell`, plus MCP servers over stdio. |
 | **Approvals** | Per toolset: `ask`, `auto` or `deny`. `ask` prompts in the terminal and denies when there is no terminal. Every decision is recorded. |
+| **OS sandbox** | Default `fs: workspace-write, net: deny` across `shell`, functions, scripts and MCP servers, with per-agent overrides. Scrubs environment variables (no leaked provider API keys), enforces filesystem boundaries via macOS Seatbelt or Linux Landlock, and blocks `AF_INET`/`AF_INET6` sockets when `net: deny`. |
 | **Budget cap** | Per-run dollar and step limits. Each model call reserves a worst-case cost before it is sent, so a run cannot exceed its dollar budget as long as the configured prices are right. |
 | **Loop detection** | Stops the run when an agent repeats an identical call with an identical result (default threshold: 3). |
 | **Exact replay** | Any run can be replayed offline with no API keys, and the result is checked hash-for-hash against the original. |
@@ -137,15 +138,15 @@ From [usecase.md](usecase.md), these work with v0:
 
 ### Must do before a first public release
 1. **Create the public repository and claim names.** There is no git remote. [product.md](product.md) recommends publishing an early `0.0.x` to hold the `slaterun` crate names, and claiming the GitHub organisation and a domain. Nothing in the repo shows these are done.
-2. **Add CI.** There is no CI configuration. At minimum: `cargo test` on Linux and macOS, plus `cargo deny` to enforce the no-GPL rule (planned for v1).
+2. **Add CI.** Done: `.github/workflows/ci.yml` runs `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked` on Linux and macOS, `cargo build --release --locked`, and `cargo deny check licenses advisories` (using `deny.toml` to enforce the no-GPL rule).
 3. **Ship an example config.** Done 2026-11-07: `examples/verified-answer.yaml`, used by the README quick start and checked by `tests/cli.rs`. It still needs one live run against Anthropic (see item 4).
 4. **Smoke-test live providers.** Automated tests use only the scripted fake provider. Run at least one real run each against OpenAI, Anthropic and Ollama before release.
 5. **Decide the install path.** Today the only install is `cargo install --path .`, which needs Rust 1.89 or newer. Decide whether the first release ships prebuilt binaries or crates.io only.
 6. **Trademark clearance.** [product.md](product.md) lists a formal clearance search (nearest name: "Slater", a Webflow tool) as a next step. No record that it has been done.
 
 ### Must appear in release notes (known v0 limits)
-- **No sandbox.** Shell, scripts, functions and MCP servers run with the user's permissions. `slaterun check` and the README already say so; the OS sandbox lands in v2.
-- **File-tool scoping is partial.** Absolute paths and `..` are blocked, but a symlink pointing outside the project directory is not.
+- **OS sandbox scope (Linux & macOS).** Child processes run under Seatbelt (`sandbox-exec`) on macOS and Landlock + seccomp on Linux (`fs: workspace-write, net: deny` by default), with scrubbed environments. Network control is binary (`deny | allow`); domain-level egress allowlisting lands in v2. Setting `sandbox: { fs: off }` disables filesystem confinement (and `slaterun check` warns when set).
+- **File-tool scoping:** `read_file` and `write_file` reject absolute paths, `..`, and symlinks escaping the project directory (including symlinked parent dirs and dangling symlinks), and `write_file` is blocked under `sandbox.fs: read-only`.
 - **The viewer has no authentication.** It is reachable only from the local machine. It loads fonts from Google Fonts; no run data is sent there, and it works offline with system fonts.
 - **Unix only.** Linux and macOS; Windows through WSL2.
 - **Storage grows quickly on long runs.** v0 stores each model request in full, so database size grows roughly with the square of conversation length. v1 adds dedup and compression.
