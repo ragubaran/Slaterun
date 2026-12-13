@@ -347,7 +347,6 @@ mod linux {
 
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     unsafe fn apply_seccomp_net_deny() -> io::Result<()> {
-        const SECCOMP_SET_MODE_FILTER: libc::c_int = 1;
         const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
         const SECCOMP_RET_ERRNO: u32 = 0x0005_0000;
 
@@ -372,7 +371,7 @@ mod linux {
             SockFilter { code: 0x06, jt: 0, jf: 0, k: SECCOMP_RET_ALLOW },
         ];
         let prog = SockFprog { len: filter.len() as u16, filter: filter.as_ptr() };
-        let rc = unsafe { libc::prctl(libc::PR_SET_SECCOMP, SECCOMP_SET_MODE_FILTER, &prog as *const SockFprog, 0, 0) };
+        let rc = unsafe { libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &prog as *const SockFprog, 0, 0) };
         if rc != 0 {
             return Err(io::Error::last_os_error());
         }
