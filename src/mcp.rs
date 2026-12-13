@@ -65,41 +65,5 @@ pub fn content_text(content: &Value, is_error: bool) -> (String, bool) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn converts_tool_and_content() {
-        let mut schema = Map::new();
-        schema.insert("type".into(), json!("object"));
-        let d = tool_def("search", "Search.", schema);
-        assert_eq!(d.schema, json!({"type": "object"}));
-        let c = json!([{"type": "text", "text": "a"}, {"type": "image", "data": "x"}]);
-        let (text, err) = content_text(&c, true);
-        assert!(err && text.starts_with("a\n{") && text.contains("image"), "{text}");
-    }
-
-    #[test]
-    fn slots_are_reserved_in_order() {
-        let mut m = Mcp::default();
-        let a = m.reserve();
-        let b = m.reserve();
-        assert_eq!((a, b), (0, 1));
-    }
-
-    /// Runs only when SLATERUN_MCP_TEST_CMD is set, e.g. "npx -y @modelcontextprotocol/server-everything".
-    #[tokio::test]
-    async fn lists_and_calls_a_real_server_when_configured() {
-        let Ok(cmd) = std::env::var("SLATERUN_MCP_TEST_CMD") else { return };
-        let parts: Vec<String> = cmd.split_whitespace().map(str::to_string).collect();
-        let mut m = Mcp::default();
-        let slot = m.reserve();
-        let sb = SandboxCfg { net: crate::config::SandboxNet::Allow, ..Default::default() };
-        let listed = m.connect(slot, &parts[0], &parts[1..], Path::new("."), &sb).await.unwrap();
-        let defs: Vec<ToolDef> = serde_json::from_value(listed).unwrap();
-        let echo = defs.iter().find(|d| d.name == "echo").expect("server-everything has an echo tool");
-        let (out, err) = m.call(slot, &echo.name, &json!({"message": "hi"})).await.unwrap();
-        assert!(!err && out.contains("hi"), "{out}");
-    }
-}
+#[path = "tests/mcp.rs"]
+mod tests;

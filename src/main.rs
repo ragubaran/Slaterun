@@ -141,3 +141,7 @@ async fn real_main(cli: Cli) -> Result<ExitCode> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/main.rs"]
+mod tests;

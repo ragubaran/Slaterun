@@ -145,3 +145,7 @@ async fn drive(cfg: &Config, log: &Log, run_id: &str, mode: Mode) -> Result<Stri
         return Ok(status.into());
     }
 }
+
+#[cfg(test)]
+#[path = "tests/scheduler.rs"]
+mod tests;
