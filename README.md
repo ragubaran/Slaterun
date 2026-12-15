@@ -1,6 +1,6 @@
 # Slaterun
 
-[![CI](https://github.com/ragubaran/Slaterun/actions/workflows/ci.yml/badge.svg)](https://github.com/ragubaran/Slaterun/actions/workflows/ci.yml)
+[![CI](https://github.com/ragubaran/Slaterun/actions/workflows/ci.yml/badge.svg)](https://github.com/ragubaran/Slaterun/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 **Stop paying for runaway agents. Slaterun runs multi-agent workflows with a hard cost cap, records every step, replays any run offline with zero API calls, and freezes it into a CI test. One Rust binary, one SQLite file, no services.**
 
@@ -68,6 +68,8 @@ Child processes (`shell`, functions, script participants and MCP servers) run in
 - **Environment scrubbing (all platforms):** child processes start with a cleared environment plus a safe baseline (`PATH`, `HOME`, `TMPDIR`, locale/terminal vars) and any variable names listed in `sandbox.env`. Provider API keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, …) never leak into tools by default.
 - **Filesystem confinement (`fs: workspace-write | read-only | off`):** enforced by Seatbelt (`sandbox-exec`) on macOS and Landlock on Linux. `workspace-write` limits writes to the project directory, system temp directories and `sandbox.writable`; `read-only` also blocks the built-in `write_file` tool. `read_file` and `write_file` reject absolute paths, `..` and symlinks escaping the project.
 - **Network control (`net: deny | allow`):** enforced by Seatbelt on macOS and seccomp-bpf (`AF_INET`/`AF_INET6`) on Linux; default `deny`. Fine-grained domain allowlists via a loopback egress proxy arrive in v2.
-- **Approvals & UI:** `ask` approvals prompt on the terminal and deny when there is no terminal. The viewer listens on `127.0.0.1` only with no authentication; it loads fonts from Google Fonts, sending no run or event data there.
+- **Run log protection:** the SQLite log is the flight recorder, so agents must not rewrite it. `write_file` refuses it everywhere, and on macOS the Seatbelt profile denies writes to it. On Linux, Landlock cannot carve a file out of a writable directory, so a `shell` tool could still modify a log kept inside the project or `/tmp`; `slaterun run` warns, and the fix is to point `--db` at a directory the sandbox cannot write.
+- **Reads are not restricted.** The sandbox limits writes and network, not reads, so a command can read any file you can. Keep `net: deny` (the default) on agents that run untrusted model-chosen commands.
+- **Approvals & UI:** `ask` approvals prompt on the terminal and deny when there is no terminal. The viewer listens on `127.0.0.1` only, answers only requests addressed to `localhost`, `127.0.0.1` or `[::1]` (which blocks DNS-rebinding), and has no authentication. It loads fonts from Google Fonts, sending no run or event data there.
 
-License: Apache-2.0. Slaterun™ is a trademark of the Slaterun project owner. The license covers the code, not the name or logo.
+License: MIT. Slaterun™ is a trademark of the Slaterun project owner. The license covers the code, not the name or logo.

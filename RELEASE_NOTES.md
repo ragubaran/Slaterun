@@ -1,4 +1,6 @@
-# Slaterun v0.1.0 Release Notes
+# Slaterun v0.1.0-alpha.1 Release Notes
+
+_Status: alpha, planned and not yet released. Nothing is tagged or published. Config keys, CLI flags and the SQLite schema may change before a stable 0.1.0. The install commands below work once `v0.1.0-alpha.1` is tagged and the Release workflow has uploaded the binaries._
 
 Slaterun is an open-source agent runtime in one Rust binary with a built-in flight recorder. Agents coordinate on a shared, typed board rather than rigid chains or graphs, and every step is recorded in a tamper-evident BLAKE3 hash-chained SQLite log.
 
@@ -32,7 +34,7 @@ Slaterun is an open-source agent runtime in one Rust binary with a built-in flig
 curl -fsSL https://raw.githubusercontent.com/ragubaran/Slaterun/main/scripts/install.sh | sh
 ```
 
-The script downloads the tarball for your platform from the latest GitHub Release and checks it against the release's `SHA256SUMS` before installing to `~/.local/bin`. Override with `SLATERUN_VERSION=v0.1.0` and `SLATERUN_INSTALL_DIR=<dir>`. Tarballs (`slaterun-<tag>-<target>.tar.gz`, targets `x86_64`/`aarch64` for `unknown-linux-gnu` and `apple-darwin`) and `SHA256SUMS` can also be downloaded and verified by hand from the Releases page.
+The script downloads the tarball for your platform from the latest GitHub Release and checks it against the release's `SHA256SUMS` before installing to `~/.local/bin`. Override with `SLATERUN_VERSION=v0.1.0-alpha.1` and `SLATERUN_INSTALL_DIR=<dir>`. Tarballs (`slaterun-<tag>-<target>.tar.gz`, targets `x86_64`/`aarch64` for `unknown-linux-gnu` and `apple-darwin`) and `SHA256SUMS` can also be downloaded and verified by hand from the Releases page.
 
 ### From Source (Rust 1.89+)
 ```sh
@@ -47,6 +49,9 @@ cargo install --path .
 - **Sequential steps & storage growth:** Steps execute sequentially within a run (parallel wakes arrive in v1), and full model request bodies are stored per turn until v1 message deduplication and `zstd` compression land.
 - **User-supplied model prices:** The pessimistic `budget.usd` guarantee holds only when prices configured under `models:` match your provider's billing rates.
 - **Local UI authentication:** `slaterun ui` binds strictly to `127.0.0.1` with no authentication and loads Inter / JetBrains Mono from Google Fonts (no run data is sent externally; offline rendering falls back to system fonts).
+- **Run log on Linux:** Landlock cannot deny a single file inside a writable directory, so a `shell` tool can modify a run log kept in the project or `/tmp` (`slaterun run` warns; use `--db` elsewhere). macOS denies it, and `write_file` refuses it on both.
+- **Sandbox reads are unrestricted:** the OS sandbox confines writes and network, not reads. Keep `net: deny` for agents that run model-chosen commands.
+- **`audit` is a heuristic:** a failed tool call counts as resolved by any later successful call of the same tool by the same agent, whatever its arguments.
 - **MCP transport:** Stdio MCP servers are supported today; Streamable HTTP MCP transport is planned for a future release.
 - **`resume` and `fork` need the config file:** relative paths for scripts and functions resolve against its directory, which the stored config does not record. An edit that changes a request (an instruction or a model) before the switch point ends the run with `replay diverged`; editing a run in place is planned for v2.
 - **Live providers are not in CI:** automated tests use a fake provider. Set `SLATERUN_LIVE_MODEL` to run the opt-in live smoke test against a real provider.
@@ -57,5 +62,5 @@ Planned for later versions: parallel wakes, escrow budgets, breakpoints with edi
 
 ## License & Trademark
 
-Licensed under **Apache-2.0** (enforced via `cargo-deny` with zero GPL/LGPL/AGPL dependencies).
-**Slaterun™** is an unregistered trademark of the Slaterun project owner; the Apache-2.0 license covers the source code, not the Slaterun name or logo. Before commercial redistribution under the Slaterun name, perform an independent trademark clearance check in your jurisdiction (note existing unrelated Webflow scripting product "Slater").
+Licensed under the **MIT License** (see `LICENSE`). `cargo-deny` enforces permissive dependency licenses, with zero GPL/LGPL/AGPL dependencies.
+**Slaterun™** is an unregistered trademark of the Slaterun project owner; the MIT license covers the source code, not the Slaterun name or logo. Before commercial redistribution under the Slaterun name, perform an independent trademark clearance check in your jurisdiction (note existing unrelated Webflow scripting product "Slater").

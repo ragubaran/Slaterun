@@ -11,12 +11,9 @@
 /docs/*
 !/docs/product.md
 !/docs/architecture.md
-!/docs/assets/
 
 # Local tooling
 .claude/
 .playwright-mcp/
 .cloud/
-mutagen.yml
-mutagen.yml.lock
 .mcp.json

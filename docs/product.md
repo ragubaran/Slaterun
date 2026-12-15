@@ -299,7 +299,7 @@ Docker Desktop is proprietary and paid for organisations with 250+ staff or $10M
 | Local models | Docker Model Runner | Any OpenAI-compatible server via `base_url`; auto-detect Ollama (`:11434`) and llama.cpp `llama-server` (`:8080`). vLLM, LocalAI and mistral.rs also work | MIT / Apache-2.0 |
 | Sharing agents | Docker Hub | v1: git URL pinned to a commit. Later: `oci://` push/pull via the `oci-client` crate to any OCI registry (zot, Harbor, GHCR). OCI is a Linux Foundation spec, not Docker | Apache-2.0 |
 
-Project license: **Apache-2.0**, for its patent grant and because it matches rmcp, OCI and Codex. Dependency rule: no GPL or LGPL crates linked into the binary (this rules out `birdcage`, GPL-3.0, and `anubis_mcp`, LGPL-3.0).
+Project license: **MIT**, the simplest permissive license, compatible with every dependency (rmcp and the OCI specs are Apache-2.0, which MIT projects may use). It has no patent grant. Dependency rule: no GPL or LGPL crates linked into the binary (this rules out `birdcage`, GPL-3.0, and `anubis_mcp`, LGPL-3.0).
 
 ## Name and trademark
 - **Name:** Slaterun. A slate is a board you write on, and every run is recorded.
@@ -315,7 +315,7 @@ Project license: **Apache-2.0**, for its patent grant and because it matches rmc
   - The nearest software name is "Slater", a Webflow JavaScript/CSS tool. A formal clearance search should check it.
 - **Trademark: Slaterun™.**
   - Use ™ now. Switch to ® only after a registration is granted.
-  - Apache-2.0 grants no trademark rights (section 6). Forks may use the code but not the name or logo.
+  - MIT says nothing about trademarks, so it grants none. The README states that forks may use the code but not the name or logo.
 - **Next steps** (a checklist, not legal advice):
   1. Run a formal clearance search.
   2. File in class 9 (downloadable software) and class 42 (software services) in each market you ship to.
@@ -444,7 +444,7 @@ Exit test: the v0 use cases run end to end, and a single-agent baseline comparis
 
 **v2:** shipped so far: run diff, `slaterun test` with `--tools-recorded` (model-upgrade tests with tool results served from the log) and a clean-audit assertion, and the OS sandbox. Planned: breakpoints with edit-and-continue, trust labels, egress proxy, budget `downgrade`, OTel export, critical path.
 
-**Release.** CI (clippy, tests on Linux and macOS, release build, `cargo deny`) runs on pull requests. A `v*` tag builds Linux and macOS tarballs for x86_64 and arm64 with `SHA256SUMS`, and `scripts/install.sh` installs them. Nothing is tagged or on crates.io yet; the v0.1.0 notes are in `RELEASE_NOTES.md`.
+**Release.** CI (clippy, tests on Linux and macOS, release build, `cargo deny`) runs on pull requests. A `v*` tag builds Linux and macOS tarballs for x86_64 and arm64 with `SHA256SUMS`, and `scripts/install.sh` installs them. Nothing is tagged or on crates.io yet; the alpha notes (v0.1.0-alpha.1) are in `RELEASE_NOTES.md`.
 
 **Later:** harness participants such as Claude Code (F6, after a spike), a fresh wake on context pressure once a real run needs it (F5), Lua and WASM script runtimes, training-data export (SFT JSONL, DPO pairs from forks, Eval Protocol rows), logprob recording, contract-net bidding scheduler, semantic loop detection, Lua or CEL predicates, TUI, `oci://` sharing, RAG, Gemini and Bedrock, "ask this trace" with a local model, Windows-native sandbox, multi-node with hybrid logical clocks.
 
@@ -491,6 +491,13 @@ Six features came from a 2026-11-06 review of [Agent Framework vs. Agent Harness
 - **Cache hit rate:** in a steady agent loop on Anthropic, OpenAI or Fireworks, at least 80% of input tokens are served from the provider cache.
 - **Overhead:** the recorder adds under 5% wall time and under 50 MB RSS to a typical run.
 - **Adoption signal:** users write `slaterun test` fixtures from real runs and keep them in CI.
+
+**Measured 2026-12-15** on the release binary (Linux VM, fake provider), so these show recorder and scheduler cost, not provider behavior:
+- **Replay fidelity:** met. `replay` returns an identical head in the end-to-end test and in every scheduler test; `fork` at an early event with an unchanged config is identical to its source.
+- **Overhead:** a one-agent, nine-event run takes 0.07 s wall and 9.7 MB peak RSS (target: under 50 MB). The under-5%-wall-time target has not been measured against a real run yet.
+- **Cost accuracy:** the recorded total matches hand-computed prices within 0.1% on mock usage (target: 2% against the provider's bill, which has not been compared).
+- **Cache hit rate:** 83% on simulated usage (target: at least 80% on a live provider, not yet measured).
+- **Binary size:** 15.2 MB.
 
 ## Risks
 - **Emergent flow is harder to predict than a drawn graph.** Mitigations: `slaterun check` shows the static trigger table and cycles; the UI shows who woke whom; budgets and quiet-board detection bound the damage.

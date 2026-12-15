@@ -137,12 +137,12 @@ v0 stores each `model.call` request in full, so storage grows quadratically with
 3. Call `scheduler::run(cfg, text, log, Mode::Replay(recorded), replay_of = run_id)`.
 4. Compare the new head with the original head.
 
-Every mode goes through the same code path as a live run. The only difference is the branch inside `Effects::run`, which is why replay doubles as the test harness.
+Recorded results are queued per request key and remember which agent recorded them, so two agents that make an identical request never receive each other's result, even after a fork or resume that changes the agent order. Every mode goes through the same code path as a live run. The only difference is the branch inside `Effects::run`, which is why replay doubles as the test harness.
 
 | Mode | Recorded results | When they run out | Used by |
 |---|---|---|---|
 | `Live` | none | – | `run` |
-| `Replay` | all of them, in order; a missing one is a `replay diverged` error | – (the run must end with the same head) | `replay`, `test` |
+| `Replay` | all of them, in order per request and agent; a missing one is a `replay diverged` error | – (the run must end with the same head) | `replay`, `test` |
 | `Resume` | all of them, in order | effects go live | `resume`, `fork` |
 | `ToolsRecorded` | `tool.call`, `mcp.list`, and `script.run` when the key matches | `model.call` always runs live | `run --tools-recorded`, `test --tools-recorded` |
 
@@ -169,9 +169,9 @@ An agent with `view: { max, pin }` gets a bounded board view without a summary. 
 | Boundary | What crosses it | v0 control |
 |---|---|---|
 | Network to providers | request bodies, API keys in headers | keys come from the environment at send time; never logged |
-| Child processes (shell, functions, scripts) | JSON on stdin, text on stdout and stderr | env scrubbing, OS sandbox (`workspace-write` + `net: deny` default via Seatbelt / Landlock + seccomp), approvals, timeouts, output cap |
+| Child processes (shell, functions, scripts) | JSON on stdin, text on stdout and stderr | env scrubbing, OS sandbox (`workspace-write` + `net: deny` default via Seatbelt / Landlock + seccomp), approvals, timeouts, output cap; the run log is denied to them (Seatbelt) and to `write_file`, but on Linux a `shell` tool can still reach a log inside a writable directory |
 | MCP servers | MCP JSON-RPC over stdio | env scrubbing, OS sandbox, approvals; listing and calls recorded |
-| Local browser | event JSON | bound to 127.0.0.1; rendered with `textContent` |
+| Local browser | event JSON | bound to 127.0.0.1; requests must be addressed to a loopback host (DNS-rebinding guard); rendered with `textContent` |
 
 ## 9. Dependencies
 | Crate | Use | License |
@@ -203,6 +203,19 @@ No GPL or LGPL. CI runs `cargo deny check licenses advisories` against `deny.tom
 - **Benchmarks:** `tests/benchmarks_and_live.rs` measures recorder overhead, cost accuracy, prompt-cache prefix stability and the board-versus-single-agent token baseline against a fake provider. Its live-provider smoke test runs only when `SLATERUN_LIVE_MODEL` is set.
 - **CI** (GitHub Actions, on pull requests only): `cargo clippy -D warnings`, `cargo test --locked` on Linux and macOS, a release build, and `cargo deny`. Tagging `v*` builds Linux and macOS tarballs for x86_64 and arm64 with `SHA256SUMS`.
 - **Project fixtures:** `slaterun test` runs the frozen runs in `tests/slaterun/` offline in CI.
+- **End-to-end tests** drive the built binary (`tests/cli.rs`): check, run, replay, audit, show and runs; every shipped example through `check`; Ctrl-C then resume; and fork, diff and trace-to-test, including a tampered fixture that must fail. `tests/scheduler.rs` covers full runs, replay identity, divergence and resume through the library. The viewer's HTTP API is tested with in-process requests (`src/tests/ui.rs`), not a real browser.
+
+**Latest verified run** (2026-12-15, remote Linux VM, 6 vCPUs, Rust 1.100.0, `--locked`):
+
+| Check | Result |
+|---|---|
+| `cargo test` | 107 passed, 0 failed: 90 unit (library), 2 unit (binary), 3 benchmark, 4 CLI end-to-end, 8 scheduler integration |
+| `cargo clippy --all-targets -D warnings` | clean |
+| `cargo deny check licenses advisories` | ok |
+| Release binary | 15.2 MB (15,233,352 bytes); release build 166 s from a cold target directory |
+| End-to-end smoke on the release binary (fake provider, 1 agent, 9 events) | `run` 0.07 s wall, 9.7 MB peak RSS; `replay` 0.05 s, identical head; `fork --at 3` identical to its source; database 36 KB |
+
+These numbers use a fake provider, so they measure the recorder and scheduler, not network or model latency. The live-provider smoke test returns early, and still reports `ok`, when `SLATERUN_LIVE_MODEL` is unset, so a passing run says nothing about live providers unless you set it.
 
 ## 11. Evolution
 Shipped since v0: resume and Ctrl-C handling, fork, audit, run diff, trace-to-test, compaction by offloading, the OS sandbox and release packaging.

@@ -43,7 +43,7 @@ jobs:
           STAGE="slaterun-${{ github.ref_name }}-${{ matrix.target }}"
           mkdir -p "$STAGE"
           cp "target/${{ matrix.target }}/release/slaterun" "$STAGE/"
-          cp README.md RELEASE_NOTES.md "$STAGE/"
+          cp README.md RELEASE_NOTES.md LICENSE "$STAGE/"
           tar -czf "${STAGE}.tar.gz" "$STAGE"
           if command -v sha256sum >/dev/null 2>&1; then
             sha256sum "${STAGE}.tar.gz" > "${STAGE}.tar.gz.sha256"
