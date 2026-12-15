@@ -1,6 +1,6 @@
 # Slaterun: Architecture
 
-_Status: draft for review, 2026-10-12. This document covers how v0 is put together. Behaviour and contracts are in [design.md](design.md); build order is in [implementation_plan.md](implementation_plan.md)._
+_Status: draft for review, 2026-10-12. This document covers how v0 is put together._
 
 ## 1. Shape
 v0 is one Rust crate, `slaterun`, with a library and a binary. It runs one async runtime (tokio) and executes one run at a time. All state lives in one SQLite file.
@@ -108,7 +108,7 @@ CREATE TABLE events (
 );
 ```
 
-v0 stores each `model.call` request in full, so storage grows quadratically with conversation length. v1 adds message-level dedup and zstd (see [performance.md](performance.md)).
+v0 stores each `model.call` request in full, so storage grows quadratically with conversation length. v1 adds message-level dedup and zstd.
 
 ## 6. Replay
 `scheduler::replay(log, run_id)`:
@@ -119,7 +119,7 @@ v0 stores each `model.call` request in full, so storage grows quadratically with
 
 The replay goes through the same code path as a live run. The only difference is the branch inside `Effects::run`, which is why replay doubles as the test harness.
 
-`scheduler::resume(log, run_id, cfg, text)` is the same path with `Mode::Resume(recorded)`: recorded results are served until all are used, then effects go live (design.md §7). The new run gets `resumed_from = run_id`.
+`scheduler::resume(log, run_id, cfg, text)` is the same path with `Mode::Resume(recorded)`: recorded results are served until all are used, then effects go live. The new run gets `resumed_from = run_id`.
 
 ## 7. Process and trust boundaries
 | Boundary | What crosses it | v0 control |
@@ -158,7 +158,7 @@ No GPL or LGPL. v1 adds `cargo deny` to CI to enforce this.
 ## 10. Evolution
 | Later change | Architectural move |
 |---|---|
-| Compile time grows | split into `slaterun-log`, `slaterun-config`, `slaterun-llm`, `slaterun-tools`, `slaterun-mcp`, `slaterun-core`, `slaterun-ui` and `slaterun-cli` (see [idea.md](idea.md)) along the module boundaries above |
+| Compile time grows | split into `slaterun-log`, `slaterun-config`, `slaterun-llm`, `slaterun-tools`, `slaterun-mcp`, `slaterun-core`, `slaterun-ui` and `slaterun-cli` along the module boundaries above |
 | Parallel wakes (v1) | writer task plus channel for `Log`; the scheduler spawns steps; in-memory broadcast for an in-process UI |
 | Processors (v1) | middleware around `Effects::run`, with before and after events |
 | Fork (v1) | `Mode::Replay` with a stop point that switches to `Mode::Live` |

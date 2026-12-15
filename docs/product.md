@@ -2,8 +2,6 @@
 
 _Status: draft, 2026-10-12. Market facts checked on that date; star counts and prices drift. Research preprints cited here were checked at abstract level only._
 
-Related: [idea.md](idea.md) (short pitch) · [difference.md](difference.md) (vs market) · [usecase.md](usecase.md) (use cases) · [performance.md](performance.md) (targets and costs)
-
 ## One line
 An open-source agent runtime in one binary where the log is the program. Agents coordinate on a shared board instead of chains or graphs. Every board write is a hashed event, so watching, pausing, replaying, forking, budgeting, diffing and testing a run all work on one structure. You can extend it with functions, scripts and processors in any language. No SDK, no SaaS, no Docker.
 
@@ -22,7 +20,6 @@ Agent frameworks are good at running agents and bad at explaining them. Monitori
 2. **Teams shipping agents to CI and production** who need cost caps, audit trails and regression tests without buying a platform.
 3. **Privacy-bound users** (regulated, air-gapped, on-prem) for whom "send traces to a SaaS" is a non-starter.
 
-Ten concrete scenarios, and the cases where this tool is the wrong choice, are in [usecase.md](usecase.md).
 
 ## Core idea: the log is the agent
 Two decisions, one structure.
@@ -189,7 +186,6 @@ Prior art: Mastra input/output processors and LangChain 1.0 agent middleware. Bo
 - **Skipped:** vector clocks (single process) and tail sampling (local keeps everything; sampling applies only to OTel export).
 
 ## Caching
-Targets, cost examples and recorder design are in [performance.md](performance.md).
 
 Repeated requests are handled at four layers. Each needs its own rule, because a repeat means something different in a replay than in a live run.
 
@@ -205,7 +201,7 @@ Repeated requests are handled at four layers. Each needs its own rule, because a
 **Prompt layout for provider caches.** Order: tool definitions, then system prompt, then board-kind schemas, then board entries in append order, then the triggering entry.
 - Never reorder or rewrite earlier entries. No timestamps or run IDs in the system prompt.
 - Projections are append-only. When one passes its size limit, the oldest entries collapse, in whole blocks, into a one-line index (compaction). Pinned kinds never collapse, and a `read_entry` tool returns any collapsed entry in full. The cached prefix then breaks once per block, instead of on every step as a sliding "latest N" window would cause.
-- Compaction offloads; it does not summarize. A summary written by a model costs an extra call, differs on every run, and drops details a later step may need. Design: [proposal-feature.md](proposal-feature.md) F2.
+- Compaction offloads; it does not summarize. A summary written by a model costs an extra call, differs on every run, and drops details a later step may need.
 - Anthropic: one explicit `cache_control` breakpoint at the end of the static part, plus automatic caching for the growing tail. Use the 5-minute TTL by default, since agent steps usually start well under 5 minutes apart. Use 1-hour only for agents that wake rarely.
 - OpenAI and Fireworks cache automatically. Send `prompt_cache_key` = agent name, so related requests reach the same replica. It contains no run ID, which keeps replays byte-identical and lets runs share caches.
 
@@ -401,7 +397,7 @@ Rules for both:
 2. **Provider payloads are opaque JSON at the boundary.** Record the exact bytes and parse only text, tool calls and usage. Provider APIs changed a lot in 2026, and this keeps those changes out of our types.
 3. **The event table is the only state.** The UI, budgets and loop detection all read it, and no feature keeps its own state. This is what makes the hard-mode features additive.
 4. **Deterministic first, parallel later.**
-5. **One crate with modules** until compile time hurts, then split into the workspace in [idea.md](idea.md).
+5. **One crate with modules** until compile time hurts, then split into a workspace.
 6. **No frontend build chain** until the UI outgrows one file.
 
 | Part | Easy mode | Hard mode |
@@ -420,7 +416,7 @@ Rules for both:
 
 ## Scope
 **v0, easy mode (first milestone)**
-1. YAML agents and board kinds (`on: kind` or `on: {kind, min}`), sequential scheduler, `slaterun check`, `run`, `replay`, `runs`, `show`. Full contracts are in [design.md](design.md).
+1. YAML agents and board kinds (`on: kind` or `on: {kind, min}`), sequential scheduler, `slaterun check`, `run`, `replay`, `runs`, `show`.
 2. OpenAI-compatible and Anthropic providers via raw JSON passthrough. Works with Ollama, llama.cpp and Fireworks.
 3. Built-in tools (shell, fs, think, todo) and MCP client (stdio and streamable HTTP via `rmcp`), with approvals (ask / auto / deny).
 4. Event log (BLAKE3, single parent) and effect log in SQLite.
@@ -429,10 +425,10 @@ Rules for both:
 7. A dollar cap per run with `stop`, and exact-repeat loop detection.
 8. Functions and scripts via external command (stdin/stdout JSON).
 
-Exit test: the v0 cases in [usecase.md](usecase.md) run end to end, and a single-agent baseline comparison is measured.
+Exit test: the v0 use cases run end to end, and a single-agent baseline comparison is measured.
 
 **v1**
-1. `interrupted` status on Ctrl-C and `slaterun resume`: continue a stopped or crashed run from its recorded effects ([proposal-feature.md](proposal-feature.md) F3).
+1. `interrupted` status on Ctrl-C and `slaterun resume`: continue a stopped or crashed run from its recorded effects.
 2. `slaterun audit`: report repeated work, unresolved failures and unverified completion from a run's log (F4).
 3. Parallel scheduler with staggered wakes.
 4. Escrow budgets with `warn` / `stop`.
