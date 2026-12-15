@@ -34,11 +34,14 @@ pub async fn run_cmd(cmd: &[String], cwd: &Path, stdin: Option<String>, timeout_
     let stdout_pipe = child.stdout.take().expect("stdout piped");
     let stderr_pipe = child.stderr.take().expect("stderr piped");
     let work = async move {
-        if let Some(mut pipe) = stdin_pipe {
-            let _ = pipe.write_all(stdin.unwrap_or_default().as_bytes()).await;
-        }
-        let (stdout_buf, stderr_buf) =
-            tokio::join!(read_capped(stdout_pipe, READ_CAP), read_capped(stderr_pipe, READ_CAP));
+        // Write while reading: a child that fills its output pipe before it drains stdin would otherwise deadlock.
+        let write = async {
+            if let Some(mut pipe) = stdin_pipe {
+                let _ = pipe.write_all(stdin.unwrap_or_default().as_bytes()).await;
+            }
+        };
+        let ((), stdout_buf, stderr_buf) =
+            tokio::join!(write, read_capped(stdout_pipe, READ_CAP), read_capped(stderr_pipe, READ_CAP));
         (child.wait().await, stdout_buf, stderr_buf)
     };
     match tokio::time::timeout(Duration::from_secs(timeout_secs), work).await {

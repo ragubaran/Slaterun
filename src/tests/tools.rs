@@ -174,3 +174,36 @@ run: {}
         assert_eq!(r, json!({"output": "denied by user", "is_error": true, "approved_by": "user"}));
     }
 }
+
+#[tokio::test]
+async fn read_file_refuses_non_regular_files_and_caps_size() {
+    let (dir, _c, t) = setup();
+    let (m, base) = (Mcp::default(), dir.path());
+    std::fs::write(base.join("big.txt"), "x".repeat(60_000)).unwrap();
+    let r = t.exec(&m, base, "read_file", &json!({"path": "big.txt"})).await.unwrap();
+    let out = r["output"].as_str().unwrap();
+    assert_eq!(r["is_error"], false);
+    assert!(out.ends_with("[truncated to 50000 bytes]") && out.len() < 50_100, "{}", out.len());
+
+    // A FIFO would block `open` forever; it must be refused without opening it.
+    assert!(std::process::Command::new("mkfifo").arg(base.join("pipe")).status().unwrap().success());
+    let args = json!({"path": "pipe"});
+    let read = t.exec(&m, base, "read_file", &args);
+    let r = tokio::time::timeout(std::time::Duration::from_secs(5), read).await.expect("read_file hung on a FIFO").unwrap();
+    assert_eq!(r["is_error"], true);
+    assert!(r["output"].as_str().unwrap().contains("not a regular file"), "{r}");
+}
+
+#[tokio::test]
+async fn write_file_cannot_overwrite_the_run_log() {
+    let (dir, _c, t) = setup();
+    let (m, base) = (Mcp::default(), dir.path());
+    std::fs::write(base.join("slaterun.db"), "log").unwrap();
+    crate::sandbox::protect_run_log(&base.join("slaterun.db"));
+    for name in ["slaterun.db", "slaterun.db-wal", "slaterun.db-shm"] {
+        let r = t.exec(&m, base, "write_file", &json!({"path": name, "content": "forged"})).await.unwrap();
+        assert_eq!(r["is_error"], true, "{name}");
+        assert!(r["output"].as_str().unwrap().contains("run log"), "{r}");
+    }
+    assert_eq!(std::fs::read_to_string(base.join("slaterun.db")).unwrap(), "log");
+}

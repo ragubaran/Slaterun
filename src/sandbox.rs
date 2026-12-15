@@ -13,7 +13,36 @@ use crate::config::{SandboxCfg, SandboxFs, SandboxNet};
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use tokio::process::Command;
+
+/// The run log (`--db` plus its `-wal` and `-shm` files), which agents must not be able to rewrite.
+static RUN_LOG: OnceLock<Vec<PathBuf>> = OnceLock::new();
+
+/// Registers the run log as off-limits to sandboxed commands (Seatbelt deny rule) and to `write_file`.
+pub fn protect_run_log(db: &Path) {
+    let abs = if db.is_absolute() { db.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(db) };
+    let (Some(parent), Some(name)) = (abs.parent(), abs.file_name()) else { return };
+    let base = parent.canonicalize().unwrap_or_else(|_| parent.to_path_buf()).join(name);
+    let mut paths = vec![base.clone()];
+    for suffix in ["-wal", "-shm"] {
+        let mut p = base.clone().into_os_string();
+        p.push(suffix);
+        paths.push(p.into());
+    }
+    let _ = RUN_LOG.set(paths);
+}
+
+pub fn is_run_log(path: &Path) -> bool {
+    RUN_LOG.get().is_some_and(|v| v.iter().any(|p| p == path))
+}
+
+/// True when the run log sits inside a directory that `sb` lets sandboxed commands write. On Linux, Landlock
+/// cannot carve a file out of a writable directory, so a `shell` tool could rewrite the log there.
+pub fn run_log_exposed(cwd: &Path, sb: &SandboxCfg) -> bool {
+    let (Some(log), Ok(roots)) = (RUN_LOG.get().and_then(|v| v.first()), writable_roots(cwd, sb)) else { return false };
+    roots.iter().any(|r| log.starts_with(r))
+}
 
 /// Safe baseline environment variables forwarded to child processes.
 const SAFE_ENV: &[&str] = &[
@@ -105,6 +134,11 @@ pub fn sbpl_quote(path: &Path) -> io::Result<String> {
 
 /// Generates a macOS Seatbelt (`.sb`) profile for `sb` rooted at `cwd`.
 pub fn seatbelt_profile(cwd: &Path, sb: &SandboxCfg) -> io::Result<String> {
+    seatbelt_profile_for(cwd, sb, RUN_LOG.get().map(Vec::as_slice).unwrap_or_default())
+}
+
+/// Like `seatbelt_profile`, with `protected` paths denied for writing after every allow rule (later rules win).
+pub fn seatbelt_profile_for(cwd: &Path, sb: &SandboxCfg, protected: &[PathBuf]) -> io::Result<String> {
     let mut p = String::from(
         "(version 1)\n\
          (deny default)\n\
@@ -128,6 +162,9 @@ pub fn seatbelt_profile(cwd: &Path, sb: &SandboxCfg) -> io::Result<String> {
                 p.push_str(&format!("(allow file-write* (subpath {}))\n", sbpl_quote(&dir)?));
             }
         }
+    }
+    for path in protected {
+        p.push_str(&format!("(deny file-write* (literal {}))\n", sbpl_quote(path)?));
     }
     if sb.net == SandboxNet::Allow {
         p.push_str("(allow network*)\n(allow system-socket)\n");

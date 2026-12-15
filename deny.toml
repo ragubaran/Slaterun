@@ -1,4 +1,4 @@
-# cargo-deny configuration: Apache-2.0 project, no GPL/LGPL/AGPL dependencies.
+# cargo-deny configuration: MIT project, permissive dependency licenses only (no GPL/LGPL/AGPL).
 [graph]
 all-features = true
 

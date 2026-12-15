@@ -164,9 +164,15 @@ pub async fn model_step(
         let (u, b) = (&url, &body);
         let (key, raw) =
             ctx.effects.run(log, run_id, "model.call", Some(name), request, move || provider.send(client, u, b)).await?;
-        let reply = provider.parse(&raw)?;
-        let cost = ctx.budget.settle(price, &reply.usage);
+        let parsed = provider.parse(&raw);
+        // A billed call with no readable usage is charged its reserved worst case, so it cannot slip under the cap.
+        let cost = match (&parsed, price) {
+            (Ok(r), _) if !raw["usage"].is_null() => ctx.budget.settle(price, &r.usage),
+            (_, Some(p)) => ctx.budget.charge_worst(p, canonical(&body).len(), agent.max_tokens),
+            _ => 0.0,
+        };
         log.append(run_id, "cost", Some(name), json!({"usd": cost, "total": ctx.budget.spent()}))?;
+        let reply = parsed?;
         if let Err(why) = ctx.loops.observe(name, &key, &raw, agent.loop_threshold) {
             return Ok(StepEnd::Loop(why));
         }

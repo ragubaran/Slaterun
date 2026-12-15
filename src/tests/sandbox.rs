@@ -143,3 +143,13 @@ sys.exit(3)
     let (out, err) = run_cmd(&py, dir.path(), None, 5, &SandboxCfg::default()).await;
     assert!(!err && out.trim() == "blocked-by-sandbox", "net:deny did not block socket: {out}");
 }
+
+#[test]
+fn seatbelt_denies_writes_to_the_run_log_after_the_allow_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("slaterun.db");
+    let profile = seatbelt_profile_for(dir.path(), &SandboxCfg::default(), std::slice::from_ref(&log)).unwrap();
+    let allow = profile.find("(allow file-write* (subpath").expect("workspace allow rule");
+    let deny = profile.find(&format!("(deny file-write* (literal {}))", sbpl_quote(&log).unwrap())).expect("run log deny rule");
+    assert!(deny > allow, "later rules win in Seatbelt, so the deny must come last:\n{profile}");
+}

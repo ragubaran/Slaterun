@@ -47,3 +47,12 @@ fn steps_limit() {
     assert!(b.step().is_ok());
     assert!(b.step().is_err());
 }
+
+#[test]
+fn charge_worst_books_the_reserved_worst_case() {
+    let mut b = Budget::new(&BudgetCfg { usd: Some(1.0), steps: None });
+    // 2000 request bytes -> 1000 tokens x $2/M, plus 500 output tokens x $10/M
+    let cost = b.charge_worst(&P, 2000, 500);
+    assert!((cost - 0.007).abs() < 1e-9, "{cost}");
+    assert!((b.spent() - 0.007).abs() < 1e-9);
+}

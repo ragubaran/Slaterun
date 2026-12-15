@@ -289,15 +289,18 @@ pub fn validate(cfg: &Config) -> Vec<String> {
     let mut errs = Vec::new();
     validate_sandbox("sandbox", &cfg.sandbox, &mut errs);
     let known = |k: &str| cfg.board.contains_key(k);
+    if cfg.run.budget.usd.is_some_and(|u| !u.is_finite() || u < 0.0) {
+        errs.push("`run.budget.usd` must be a finite, non-negative number".into());
+    }
     for (model, p) in &cfg.models {
         for (field, v) in [("input", p.input), ("output", p.output)] {
-            if v < 0.0 {
-                errs.push(format!("model `{model}`: `{field}` price must not be negative"));
+            if !v.is_finite() || v < 0.0 {
+                errs.push(format!("model `{model}`: `{field}` price must be a finite, non-negative number"));
             }
         }
         for (field, v) in [("cached_input", p.cached_input), ("cache_write", p.cache_write)] {
-            if v.is_some_and(|v| v < 0.0) {
-                errs.push(format!("model `{model}`: `{field}` price must not be negative"));
+            if v.is_some_and(|v| !v.is_finite() || v < 0.0) {
+                errs.push(format!("model `{model}`: `{field}` price must be a finite, non-negative number"));
             }
         }
     }
@@ -313,6 +316,12 @@ pub fn validate(cfg: &Config) -> Vec<String> {
         }
         if a.max_tokens == 0 {
             errs.push(format!("agent `{name}`: `max_tokens` must be at least 1"));
+        }
+        // The budget reserves from `max_tokens`; an `extra` override would silently raise the real limit.
+        for k in ["max_tokens", "max_completion_tokens", "max_output_tokens"] {
+            if a.extra.contains_key(k) {
+                errs.push(format!("agent `{name}`: set `max_tokens` on the agent, not `{k}` under `extra`"));
+            }
         }
         if a.max_turns == 0 {
             errs.push(format!("agent `{name}`: `max_turns` must be at least 1"));

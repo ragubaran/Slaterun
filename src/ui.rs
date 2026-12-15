@@ -1,8 +1,9 @@
 use crate::log::Log;
 use anyhow::Result;
 use axum::Router;
-use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::extract::{Path, Request, State};
+use axum::http::{StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Json, Response};
 use axum::routing::get;
@@ -23,6 +24,22 @@ pub fn app(log: Log) -> Router {
         .route("/api/runs/{id}/diff/{other}", get(diff_runs))
         .route("/api/runs/{id}/stream", get(stream))
         .with_state(Arc::new(Mutex::new(log)))
+        .layer(middleware::from_fn(local_host_only))
+}
+
+/// Refuses requests whose `Host` is not a loopback name. The server only binds 127.0.0.1, but a web page on another
+/// origin can still reach it through DNS rebinding, and would then read every run; its requests carry its own host.
+async fn local_host_only(req: Request, next: Next) -> Response {
+    let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or_default().to_ascii_lowercase();
+    let name = match host.rsplit_once(':') {
+        Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => host.as_str(),
+    };
+    if host.is_empty() || matches!(name, "127.0.0.1" | "localhost" | "[::1]") {
+        next.run(req).await
+    } else {
+        (StatusCode::FORBIDDEN, "slaterun ui only answers requests addressed to localhost").into_response()
+    }
 }
 
 /// Serves the viewer on localhost only.

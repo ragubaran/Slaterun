@@ -133,3 +133,17 @@ run:
     std::fs::create_dir_all(&empty_dir).unwrap();
     assert!(run_suite(&empty_dir, None, false).await.is_err());
 }
+
+#[test]
+fn fixture_names_that_would_write_a_hidden_or_empty_file_are_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let fix_dir = dir.path().join("fixtures");
+    let log = Log::open(&dir.path().join("t.db")).unwrap();
+    let run = log.start_run("board: {q: {}}\nagents: {}\nrun: {}\n", None).unwrap();
+    log.append(&run, "run.start", None, json!({})).unwrap();
+    for bad in [".json", ".", ".hidden", "a/b", "..", " "] {
+        assert!(add_fixture(&log, &run, &fix_dir, Some(bad)).is_err(), "{bad}");
+    }
+    assert!(!fix_dir.exists(), "a rejected name must not create anything");
+    assert!(add_fixture(&log, &run, &fix_dir, Some("ok")).unwrap().ends_with("ok.json"));
+}

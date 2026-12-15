@@ -1,15 +1,19 @@
 .worktrees/
 
-
 # Added by cargo
 
 /target
 *.db
 *.db-wal
 *.db-shm
-/docs/
-# Remote cloud build & Mutagen config
+
+# Docs: only these ship in the open-source repo; the rest stays local
+/docs/*
+!/docs/product.md
+!/docs/architecture.md
+
+# Local tooling
+.claude/
+.playwright-mcp/
 .cloud/
-mutagen.yml
-mutagen.yml.lock
 .mcp.json

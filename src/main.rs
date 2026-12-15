@@ -2,7 +2,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use slaterun::effects::Mode;
 use slaterun::log::Log;
-use slaterun::{audit, check, config, diff, scheduler, testing, ui};
+use slaterun::{audit, check, config, diff, sandbox, scheduler, testing, ui};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -101,7 +101,24 @@ async fn main() -> ExitCode {
     }
 }
 
+/// Warnings printed before a live run: `check` warnings, plus a note when a `shell` tool could rewrite the run log.
+fn warn_before_run(cfg: &config::Config) {
+    for w in check::check(cfg).warnings {
+        eprintln!("warning: {w}");
+    }
+    let shell = |a: &config::AgentCfg| a.toolsets.iter().any(|t| matches!(t, config::Toolset::Shell { .. }));
+    for (name, agent) in cfg.agents.iter().filter(|(_, a)| shell(a)) {
+        if cfg!(target_os = "linux") && sandbox::run_log_exposed(&cfg.base_dir, cfg.sandbox_for(agent)) {
+            eprintln!(
+                "warning: agent `{name}` has a shell tool and the run log is inside a directory its sandbox can write (the project or a temp dir); \
+                 Linux cannot protect it, so point `--db` somewhere else"
+            );
+        }
+    }
+}
+
 async fn real_main(cli: Cli) -> Result<ExitCode> {
+    sandbox::protect_run_log(&cli.db);
     match cli.cmd {
         Cmd::Check { file } => {
             let (cfg, _) = config::load(&file)?;
@@ -117,9 +134,7 @@ async fn real_main(cli: Cli) -> Result<ExitCode> {
         }
         Cmd::Run { file, tools_recorded } => {
             let (cfg, text) = config::load(&file)?;
-            for w in check::check(&cfg).warnings {
-                eprintln!("warning: {w}");
-            }
+            warn_before_run(&cfg);
             let log = Log::open(&cli.db)?;
             let out = match tools_recorded {
                 Some(from) => scheduler::run_tools_recorded(&log, &from, &cfg, &text).await?,
@@ -131,9 +146,7 @@ async fn real_main(cli: Cli) -> Result<ExitCode> {
         }
         Cmd::Resume { run_id, file } => {
             let (cfg, text) = config::load(&file)?;
-            for w in check::check(&cfg).warnings {
-                eprintln!("warning: {w}");
-            }
+            warn_before_run(&cfg);
             let log = Log::open(&cli.db)?;
             let out = scheduler::resume(&log, &run_id, &cfg, &text).await?;
             println!("run {}: {} (resumed from {run_id})", out.run_id, out.status);
@@ -142,9 +155,7 @@ async fn real_main(cli: Cli) -> Result<ExitCode> {
         }
         Cmd::Fork { run_id, at, file } => {
             let (cfg, text) = config::load(&file)?;
-            for w in check::check(&cfg).warnings {
-                eprintln!("warning: {w}");
-            }
+            warn_before_run(&cfg);
             let log = Log::open(&cli.db)?;
             let out = scheduler::fork(&log, &run_id, at, &cfg, &text).await?;
             println!("run {}: {} (forked from {run_id}@#{at})", out.run_id, out.status);
@@ -164,6 +175,7 @@ async fn real_main(cli: Cli) -> Result<ExitCode> {
             Some(TestCmd::Add { run_id, name, dir }) => {
                 let path = testing::add_fixture(&Log::open(&cli.db)?, &run_id, &dir, name.as_deref())?;
                 println!("saved fixture {}", path.display());
+                eprintln!("note: a fixture holds every recorded request, tool argument and model body verbatim; review it for secrets before committing");
                 Ok(ExitCode::SUCCESS)
             }
             Some(TestCmd::Run { dir, tools_recorded, allow_unverified }) => {

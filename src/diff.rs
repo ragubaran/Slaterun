@@ -211,9 +211,23 @@ fn effect_line(e: &Event) -> Option<String> {
     }
 }
 
+/// Largest `old x new` table `lcs_diff` builds (about 32 MB at 8 bytes a cell).
+const LCS_MAX_CELLS: usize = 4_000_000;
+
 /// LCS line diff emitting only `- <old>` and `+ <new>` changes in order.
 fn lcs_diff(old: &[String], new: &[String]) -> Vec<String> {
+    let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let (old, new) = (&old[head..], &new[head..]);
+    let tail = old.iter().rev().zip(new.iter().rev()).take_while(|(a, b)| a == b).count();
+    let (old, new) = (&old[..old.len() - tail], &new[..new.len() - tail]);
     let (n, m) = (old.len(), new.len());
+    if n * m > LCS_MAX_CELLS {
+        // ponytail: past this size the table costs too much memory; show the middle as one replaced block.
+        let mut all = vec![format!("~ {n} x {m} entries differ; too large to align, shown as one replaced block")];
+        all.extend(old.iter().map(|o| format!("- {o}")));
+        all.extend(new.iter().map(|x| format!("+ {x}")));
+        return all;
+    }
     let mut dp = vec![vec![0usize; m + 1]; n + 1];
     for i in (0..n).rev() {
         for j in (0..m).rev() {

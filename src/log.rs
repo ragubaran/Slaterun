@@ -167,13 +167,16 @@ impl Log {
         )?;
         let rows = stmt.query_map(params![run_id, after_seq], |r| {
             let payload: String = r.get(5)?;
+            // A corrupt payload must fail loudly: read as `Null` it would silently vanish from a replay.
+            let payload = serde_json::from_str(&payload)
+                .map_err(|e| rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, Box::new(e)))?;
             Ok(Event {
                 seq: r.get(0)?,
                 id: r.get(1)?,
                 parent: r.get(2)?,
                 kind: r.get(3)?,
                 agent: r.get(4)?,
-                payload: serde_json::from_str(&payload).unwrap_or(Value::Null),
+                payload,
                 ts_ms: r.get(6)?,
             })
         })?;
