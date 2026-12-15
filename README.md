@@ -4,7 +4,7 @@
 
 **Stop paying for runaway agents. Slaterun runs multi-agent workflows with a hard cost cap, records every step, replays any run offline with zero API calls, and freezes it into a CI test. One Rust binary, one SQLite file, no services.**
 
-<p align="center"><img src="docs/assets/features.svg" alt="Slaterun features: shared board, hard cost cap, exact replay, fork and diff, trace to test, OS sandbox" width="900"></p>
+<p align="center"><img src="docs/assets/features.svg" alt="Slaterun features: shared board, hard cost cap, exact replay, resume, fork and diff, audit, trace to test, context offloading, OS sandbox" width="900"></p>
 
 | Without Slaterun | With Slaterun |
 |---|---|

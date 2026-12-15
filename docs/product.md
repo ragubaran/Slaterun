@@ -1,6 +1,6 @@
 # Slaterun: Product
 
-_Status: draft, 2026-10-12. Market facts checked on that date; star counts and prices drift. Research preprints cited here were checked at abstract level only._
+_Status: updated 2026-12-15. v0 shipped 2026-10-29; resume, audit, fork, run diff, `slaterun test`, compaction by offloading and the OS sandbox shipped after it (see [Status and roadmap](#status-and-roadmap)). Market facts were checked 2026-10-12; star counts and prices drift. Research preprints cited here were checked at abstract level only._
 
 ## One line
 An open-source agent runtime in one binary where the log is the program. Agents coordinate on a shared board instead of chains or graphs. Every board write is a hashed event, so watching, pausing, replaying, forking, budgeting, diffing and testing a run all work on one structure. You can extend it with functions, scripts and processors in any language. No SDK, no SaaS, no Docker.
@@ -233,12 +233,12 @@ Each one was checked against the frameworks and tools under Landscape.
 
 1. **Blackboard orchestration on an event log.** No chains, no graphs, no shipping competitor.
 2. **Embedded trace UI, zero services.** `slaterun ui` serves a live viewer from the binary. Nearest rivals: Mastra Studio, ADK web and MAF DevUI, which all need a Node or Python runtime. docker-agent has no viewer.
-3. **Counterfactual replay.** Replay exactly to event N, then continue live with a changed prompt, model, tool or tool result. docker-agent and Rig cassettes replay for tests only. LangGraph replay re-calls the model. Laminar is closest but needs an SDK and ClickHouse.
-4. **Conditional breakpoints with edit-and-continue.** Break on agent, entry kind, tool, argument pattern, cost or step. Inspect or edit the pending event, then resume.
+3. **Counterfactual replay.** Replay exactly to event N, then continue live with a changed prompt, model, tool or tool result. Shipped as `slaterun fork <run> --at <seq> <file>` (and `slaterun resume` for the end of a run); editing a tool result mid-run is not built yet. docker-agent and Rig cassettes replay for tests only. LangGraph replay re-calls the model. Laminar is closest but needs an SDK and ClickHouse.
+4. **Conditional breakpoints with edit-and-continue.** Break on agent, entry kind, tool, argument pattern, cost or step. Inspect or edit the pending event, then resume. Not built yet.
 5. **Hierarchical budgets as escrow.** Dollars, tokens, wall time and steps. A run's budget funds the first entry, and an agent that picks up an entry draws from it. Entries it writes can carry a slice. Breach policy: `warn`, `downgrade` (cheaper model) or `stop`, checked before the call. Cached input tokens are priced separately, so the budget matches the bill. LangSmith Gateway blocks at org and key scope. Claude Agent SDK caps one query. Neither follows the work.
 6. **Native loop and stuck detection**, plus a static cycle check before the run.
-7. **Run diff** across all agents: per-event output, tokens, cost and latency.
-8. **Trace to test in one command.** `slaterun test add <run>` freezes a run as a fixture with assertions. `slaterun test` replays it offline in CI.
+7. **Run diff** across all agents: per-event output, tokens, cost and latency. Shipped as `slaterun diff <old> <new> [--json]` and a viewer card.
+8. **Trace to test in one command.** `slaterun test add <run>` freezes a run as a fixture with assertions. `slaterun test` replays it offline in CI. Shipped, including `--tools-recorded` for model-upgrade checks and a clean-audit assertion.
 9. **Tamper-evident by construction.** The audit trail is the Merkle log, not a second store.
 10. **Lineage and trust labels.** Answer "where did this claim come from?", and block tool calls tainted by prompt injection. Span-tree tools can't do either.
 11. **Runs become training data.** Export recorded runs as SFT JSONL (OpenAI chat format with tool calls). A fork and its original, once judged by a user or a test, form a chosen/rejected pair for DPO. An optional export to Eval Protocol `EvaluationRow` JSONL (MIT) feeds open RL trainers such as TRL and Unsloth. Debugging a run and collecting data become the same act.
@@ -406,43 +406,75 @@ Rules for both:
 | Board triggers | `on: kind`, count as a YAML field | Lua or CEL predicates, bidding scheduler |
 | Scheduler | one agent at a time, fixed order | parallel, with recorded order and staggered wakes |
 | Event log | BLAKE3 IDs, single parent | multiple parents, message dedup, zstd |
-| Replay | exact replay | fork and continue live, breakpoints |
+| Replay | exact replay, resume, fork (shipped) | edit-and-continue, breakpoints |
 | Budget | one dollar cap per run, `stop` | escrow along the work, `warn` / `downgrade` / `stop` |
 | Loop detection | exact repeats | ping-pong, quiet board, semantic check |
-| UI | one HTML file, SSE, searchable run list, stat cards, syntax-highlighted event accordion, kind filters, light/dark toggle | diff view, critical path, breakpoint controls |
-| Tools | approvals | OS sandbox, egress proxy, trust labels |
+| UI | one HTML file, SSE, searchable run list, stat cards, syntax-highlighted event accordion, kind filters, light/dark toggle, audit card, run diff | critical path, breakpoint controls |
+| Tools | approvals, OS sandbox (env scrubbing, Seatbelt, Landlock + seccomp) | egress proxy, trust labels |
 | Extensions | functions and scripts via external command | processors, Lua, WASM |
-| Caching | stable prompt order, `prompt_cache_key` | tool cache, single-flight, compaction by offloading |
+| Caching | stable prompt order, `prompt_cache_key`, compaction by offloading | tool cache, single-flight |
 
 ## Scope
-**v0, easy mode (first milestone)**
+Status as of 2026-12-15. Items marked **shipped** are on `main`; the rest are planned.
+
+**v0, easy mode: shipped 2026-10-29**
 1. YAML agents and board kinds (`on: kind` or `on: {kind, min}`), sequential scheduler, `slaterun check`, `run`, `replay`, `runs`, `show`.
 2. OpenAI-compatible and Anthropic providers via raw JSON passthrough. Works with Ollama, llama.cpp and Fireworks.
-3. Built-in tools (shell, fs, think, todo) and MCP client (stdio and streamable HTTP via `rmcp`), with approvals (ask / auto / deny).
+3. Built-in tools (`shell`, `read_file`, `write_file`, `think`) and an MCP client (stdio via `rmcp`; streamable HTTP is planned), with approvals (ask / auto / deny). A built-in `todo` tool was dropped: users declare a `task` kind, and the board already is the task file.
 4. Event log (BLAKE3, single parent) and effect log in SQLite.
 5. Exact replay.
 6. `slaterun ui`: a single-file live viewer, including who woke whom, run status, spend/step meters against budget, and per-event-kind filtering.
 7. A dollar cap per run with `stop`, and exact-repeat loop detection.
 8. Functions and scripts via external command (stdin/stdout JSON).
 
-Exit test: the v0 use cases run end to end, and a single-agent baseline comparison is measured.
+Exit test: the v0 use cases run end to end, and a single-agent baseline comparison is measured (`tests/benchmarks_and_live.rs`).
 
 **v1**
-1. `interrupted` status on Ctrl-C and `slaterun resume`: continue a stopped or crashed run from its recorded effects.
-2. `slaterun audit`: report repeated work, unresolved failures and unverified completion from a run's log (F4).
-3. Parallel scheduler with staggered wakes.
+1. `interrupted` status on Ctrl-C and `slaterun resume`: continue a stopped or crashed run from its recorded effects. **Shipped** (F3).
+2. `slaterun audit`: report repeated work, unresolved failures and unverified completion from a run's log. **Shipped** (F4).
+3. Parallel scheduler with staggered wakes, on a dedicated log writer task.
 4. Escrow budgets with `warn` / `stop`.
-5. Fork from event N, generalizing resume to any event.
+5. Fork from event N, generalizing resume to any event. **Shipped** (`slaterun fork`).
 6. Ping-pong and quiet-board detection.
 7. Provider presets with cache-aware pricing, `prompt_cache_key`, and `json_schema` output for board kinds.
-8. Cache-friendly prompt layout with compaction by offloading (collapsed index plus `read_entry`, no summaries; F2).
+8. Cache-friendly prompt layout with compaction by offloading (collapsed index plus `read_entry`, no summaries). **Shipped** (F2).
 9. Tool result cache with single-flight.
 10. Multi-parent events, message-level dedup and zstd.
 11. Processors, with built-in `redact_pii` and `json_validate`.
 
-**v2:** breakpoints with edit-and-continue, run diff, `slaterun test`, fork with tool results served from the log (`--tools recorded`) for model-upgrade tests, trust labels, egress proxy, OS sandbox, budget `downgrade`, OTel export, critical path.
+**v2:** shipped so far: run diff, `slaterun test` with `--tools-recorded` (model-upgrade tests with tool results served from the log) and a clean-audit assertion, and the OS sandbox. Planned: breakpoints with edit-and-continue, trust labels, egress proxy, budget `downgrade`, OTel export, critical path.
+
+**Release.** CI (clippy, tests on Linux and macOS, release build, `cargo deny`) runs on pull requests. A `v*` tag builds Linux and macOS tarballs for x86_64 and arm64 with `SHA256SUMS`, and `scripts/install.sh` installs them. Nothing is tagged or on crates.io yet; the v0.1.0 notes are in `RELEASE_NOTES.md`.
 
 **Later:** harness participants such as Claude Code (F6, after a spike), a fresh wake on context pressure once a real run needs it (F5), Lua and WASM script runtimes, training-data export (SFT JSONL, DPO pairs from forks, Eval Protocol rows), logprob recording, contract-net bidding scheduler, semantic loop detection, Lua or CEL predicates, TUI, `oci://` sharing, RAG, Gemini and Bedrock, "ask this trace" with a local model, Windows-native sandbox, multi-node with hybrid logical clocks.
+
+## Status and roadmap
+Six features came from a 2026-11-06 review of [Agent Framework vs. Agent Harness](https://blog.dailydoseofds.com/p/agent-framework-vs-agent-harness) (Daily Dose of Data Science). The article's lessons are about long tasks: keep progress in separate, inspectable artifacts instead of one summary; let a deterministic outer workflow hold authority over an inner agent; and test agents by interrupting and resuming them. The board and log already follow the first lesson, so these features cover the rest.
+
+| ID | Feature | What it does | Status |
+|---|---|---|---|
+| F1 | Verified completion | `examples/verified-answer.yaml` shows a script participant deciding "done". `slaterun check` warns when a model agent can write the `until` kind | Shipped 2026-11-07 |
+| F2 | Compaction by offloading | `view: { max, pin }` collapses older entries into a one-line index; `read_entry {n}` fetches one. No summaries | Shipped |
+| F3 | Interrupt and resume | Ctrl-C ends a run as `interrupted`. `slaterun resume` serves recorded effects, then goes live | Shipped 2026-11-09 |
+| F4 | Audit | `slaterun audit <run>` reports repeated work, unresolved failures and unverified completion; exit 1 for CI | Shipped 2026-11-10 |
+| F5 | Fresh wake on context pressure | A long wake saves a typed `progress` entry, then restarts with a fresh board view | Planned: when a real run hits the context window |
+| F6 | Harness as a board participant | Claude Code, Codex or Deep Agents as the inner worker, with Slaterun as the outer workflow | Planned: after a spike |
+
+**Design decisions behind the shipped four**
+- **F1.** The warning fires even when a script also writes the `until` kind, because the model could still skip the gate. It is a warning, not an error, since exploratory runs need no gate. The example's `reviser -> verify -> reviser` cycle is intended and bounded by `budget.steps`.
+- **F2.** The view collapses in whole blocks of `max / 2`, so the cached prompt prefix breaks once per block, not on every step. Pinned kinds never collapse. `read_entry` is deterministic, is not an effect, only returns kinds in the agent's `reads`, and is offered only to agents with `view.max`. The board itself stays complete. Open question: count estimated tokens instead of entries.
+- **F3.** Resume is fork at the last event. The config file is required; editing `budget` or `loop_threshold` is allowed, and an edit that changes a request diverges before the switch. The budget is rebuilt from replayed cost settlements. Lineage lives in `runs` columns (`resumed_from`, `fork_seq`), not events, so a resumed run still replays as identical.
+- **F4.** A pure read over the log. Findings fall in three groups (repeated work, unresolved failures, completion), and a footer separates rule outcomes (script participants, approval denials) from agent problems (rejects, tool errors, `max_turns`, loops).
+
+**Planned, with their designs**
+- **F5.** Per agent: `context: { limit: 120000, save: progress }`, where `save` names a typed kind such as `progress: { done: array, todo: array, failing: array }` that the agent both reads and writes. Before each model call the runtime estimates tokens as request bytes / 2, the same rule the budget uses. The first time the estimate passes `limit`, it adds one user message asking for a `progress` entry, ends the step with `step.context_full {tokens, limit}`, and puts a new wake of the same agent at the front of the queue. The decision uses request bytes only, so replay stays identical, and each fresh wake counts against `budget.steps`. Build it after a real run needs it; until then `max_turns` bounds a wake.
+- **F6.** A participant kind `harness: { kind: claude-code, args: [...] }`. The adapter renders the trigger and board view as the prompt and reads board entries back as JSON lines, the same protocol script participants use. The whole harness run is one `harness.run` effect, so board-level replay stays exact (steps inside are recorded, not individually replayable). The adapter reads the harness's cost reports and kills the process group before spend passes the run budget. The harness's own permission settings apply inside it; Slaterun's approvals and sandbox do not reach in. The spike must answer how stable the stream format is, how cost is reported, and how to pass the prompt without shell quoting. Positioning: "Bring your harness. Slaterun is the outer workflow and keeps the receipts."
+
+**Deliberately not planned**
+- A built-in `todo` tool. The board is the task file.
+- A model judge for completion. A model checking a model brings back the problem F1 solves; the gate stays deterministic, though a model reviewer can sit in front of it.
+- Narrative summaries of chats or of the board. F2 and F5 replace them.
+- Idempotency keys for `resume`. A crash between an effect running and being recorded re-runs that effect; the release notes say so.
 
 ## Non-goals
 - Chains and graph editors: no `next:` edges, no DAG files.
@@ -466,4 +498,5 @@ Exit test: the v0 use cases run end to end, and a single-agent baseline comparis
 - **Thin research base.** The blackboard and event-log results are fresh preprints. Build v1 small and measure tokens and success rate against a simple single-agent baseline.
 - **Spec churn.** MCP and OTel GenAI both still change. Pin versions and keep adapters thin.
 - **UI scope creep.** Keep the UI to a viewer plus breakpoint controls. No dashboard builder.
-- **Extensions run arbitrary code.** Functions, scripts and processors run in the OS sandbox and follow the same approval rules as tools. A script from a shared package runs only after explicit approval and is pinned by hash. Until the sandbox ships in v2, the docs must say plainly that extensions run with the user's own permissions.
+- **Extensions run arbitrary code.** Functions, scripts, MCP servers and shell commands run in the OS sandbox by default (`fs: workspace-write`, `net: deny`, scrubbed environment) and follow the same approval rules as tools. Network control is all-or-nothing until the egress proxy ships. Processors and shared packages (planned) will run only after explicit approval and be pinned by hash. A harness participant (F6) runs under its own permission settings, which Slaterun's sandbox does not reach.
+- **Resume can repeat an unrecorded side effect.** If the process dies after an effect ran but before SQLite recorded it, `slaterun resume` runs that step again. Idempotency keys would fix it and are not planned, so the docs say so plainly.

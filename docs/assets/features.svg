@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="1000" viewBox="0 0 1280 1000" role="img" aria-labelledby="t d">
 <title id="t">Slaterun features</title>
-<desc id="d">Six features: shared board orchestration, hard cost cap, exact replay, fork and diff, trace to test, OS sandbox.</desc>
+<desc id="d">Nine features: shared board orchestration, hard cost cap, exact replay, resume, fork and diff, audit, trace to test, context offloading, OS sandbox.</desc>
 <defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0d1117"/><stop offset="1" stop-color="#161b22"/></linearGradient></defs>
-<rect width="1280" height="720" fill="url(#bg)"/>
+<rect width="1280" height="1000" fill="url(#bg)"/>
 <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
 <text x="56" y="92" font-size="52" font-weight="700" fill="#f0f6fc">Slaterun</text>
 <text x="56" y="136" font-size="24" fill="#8b949e">Agent runtime with a built-in flight recorder</text>
@@ -30,28 +30,52 @@
 <rect x="882" y="360" width="314" height="28" rx="6" fill="#0d1117" stroke="#30363d"/>
 <text x="894" y="379" font-size="13" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#bc8cff">slaterun replay &lt;run-id&gt;</text>
 <rect x="56" y="424" width="370" height="236" rx="14" fill="#161b22" stroke="#30363d"/>
-<g transform="translate(84,448)"><rect width="40" height="40" rx="10" fill="#f0883e" fill-opacity="0.15" stroke="#f0883e" stroke-opacity="0.5"/><g fill="#f0883e"><g fill="none" stroke="#f0883e" stroke-width="2.5" stroke-linecap="round"><circle cx="13" cy="11" r="3"/><circle cx="13" cy="29" r="3"/><circle cx="27" cy="14" r="3"/><path d="M13 14V26"/><path d="M27 17C27 23 13 21 13 26"/></g></g></g>
-<text x="84" y="520" font-size="22" font-weight="600" fill="#f0f6fc">Fork &amp; diff</text>
-<text x="84" y="548" font-size="15" fill="#8b949e">Branch from any event with an edited</text>
-<text x="84" y="570" font-size="15" fill="#8b949e">prompt or model, then diff cost</text>
-<text x="84" y="592" font-size="15" fill="#8b949e">and output.</text>
+<g transform="translate(84,448)"><rect width="40" height="40" rx="10" fill="#e3b341" fill-opacity="0.15" stroke="#e3b341" stroke-opacity="0.5"/><g fill="#e3b341"><rect x="10" y="11" width="4" height="18" rx="1.5"/><polygon points="19,11 19,29 31,20"/></g></g>
+<text x="84" y="520" font-size="22" font-weight="600" fill="#f0f6fc">Resume anywhere</text>
+<text x="84" y="548" font-size="15" fill="#8b949e">Stopped by Ctrl-C, budget or a crash?</text>
+<text x="84" y="570" font-size="15" fill="#8b949e">Continue from recorded effects,</text>
+<text x="84" y="592" font-size="15" fill="#8b949e">then go live.</text>
 <rect x="84" y="614" width="314" height="28" rx="6" fill="#0d1117" stroke="#30363d"/>
-<text x="96" y="633" font-size="13" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#f0883e">slaterun fork &lt;run-id&gt; --at 6</text>
+<text x="96" y="633" font-size="13" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#e3b341">slaterun resume &lt;run-id&gt; agent.yaml</text>
 <rect x="455" y="424" width="370" height="236" rx="14" fill="#161b22" stroke="#30363d"/>
-<g transform="translate(483,448)"><rect width="40" height="40" rx="10" fill="#39d0d0" fill-opacity="0.15" stroke="#39d0d0" stroke-opacity="0.5"/><g fill="#39d0d0"><path d="M11 21l6 6 12-13" fill="none" stroke="#39d0d0" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/></g></g>
-<text x="483" y="520" font-size="22" font-weight="600" fill="#f0f6fc">Trace to test</text>
-<text x="483" y="548" font-size="15" fill="#8b949e">Freeze a run into a fixture. CI</text>
-<text x="483" y="570" font-size="15" fill="#8b949e">replays and audits it offline,</text>
-<text x="483" y="592" font-size="15" fill="#8b949e">with no keys and no network.</text>
+<g transform="translate(483,448)"><rect width="40" height="40" rx="10" fill="#f0883e" fill-opacity="0.15" stroke="#f0883e" stroke-opacity="0.5"/><g fill="#f0883e"><g fill="none" stroke="#f0883e" stroke-width="2.5" stroke-linecap="round"><circle cx="13" cy="11" r="3"/><circle cx="13" cy="29" r="3"/><circle cx="27" cy="14" r="3"/><path d="M13 14V26"/><path d="M27 17C27 23 13 21 13 26"/></g></g></g>
+<text x="483" y="520" font-size="22" font-weight="600" fill="#f0f6fc">Fork &amp; diff</text>
+<text x="483" y="548" font-size="15" fill="#8b949e">Branch from any event with an edited</text>
+<text x="483" y="570" font-size="15" fill="#8b949e">prompt or model, then diff cost</text>
+<text x="483" y="592" font-size="15" fill="#8b949e">and output.</text>
 <rect x="483" y="614" width="314" height="28" rx="6" fill="#0d1117" stroke="#30363d"/>
-<text x="495" y="633" font-size="13" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#39d0d0">slaterun test</text>
+<text x="495" y="633" font-size="13" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#f0883e">slaterun fork &lt;run-id&gt; --at 6</text>
 <rect x="854" y="424" width="370" height="236" rx="14" fill="#161b22" stroke="#30363d"/>
-<g transform="translate(882,448)"><rect width="40" height="40" rx="10" fill="#ff7b72" fill-opacity="0.15" stroke="#ff7b72" stroke-opacity="0.5"/><g fill="#ff7b72"><rect x="12" y="19" width="16" height="12" rx="2"/><path d="M15 19v-4a5 5 0 0 1 10 0v4" fill="none" stroke="#ff7b72" stroke-width="3"/></g></g>
-<text x="882" y="520" font-size="22" font-weight="600" fill="#f0f6fc">OS sandbox</text>
-<text x="882" y="548" font-size="15" fill="#8b949e">Env scrubbing, Seatbelt and Landlock</text>
-<text x="882" y="570" font-size="15" fill="#8b949e">confinement. Network denied</text>
-<text x="882" y="592" font-size="15" fill="#8b949e">by default.</text>
+<g transform="translate(882,448)"><rect width="40" height="40" rx="10" fill="#f778ba" fill-opacity="0.15" stroke="#f778ba" stroke-opacity="0.5"/><g fill="#f778ba"><g fill="none" stroke="#f778ba" stroke-width="3" stroke-linecap="round"><circle cx="18" cy="18" r="7"/><path d="M23.5 23.5L30 30"/></g></g></g>
+<text x="882" y="520" font-size="22" font-weight="600" fill="#f0f6fc">Audit</text>
+<text x="882" y="548" font-size="15" fill="#8b949e">Flags repeated work, unresolved</text>
+<text x="882" y="570" font-size="15" fill="#8b949e">failures and unverified finishes.</text>
+<text x="882" y="592" font-size="15" fill="#8b949e">Exit code 1 for CI.</text>
 <rect x="882" y="614" width="314" height="28" rx="6" fill="#0d1117" stroke="#30363d"/>
-<text x="894" y="633" font-size="13" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#ff7b72">fs: workspace-write, net: deny</text>
-<text x="640" y="698" font-size="18" text-anchor="middle" fill="#8b949e">One Rust binary  ·  One SQLite file  ·  Live trace viewer  ·  No services</text>
+<text x="894" y="633" font-size="13" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#f778ba">slaterun audit &lt;run-id&gt;</text>
+<rect x="56" y="678" width="370" height="236" rx="14" fill="#161b22" stroke="#30363d"/>
+<g transform="translate(84,702)"><rect width="40" height="40" rx="10" fill="#39d0d0" fill-opacity="0.15" stroke="#39d0d0" stroke-opacity="0.5"/><g fill="#39d0d0"><path d="M11 21l6 6 12-13" fill="none" stroke="#39d0d0" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/></g></g>
+<text x="84" y="774" font-size="22" font-weight="600" fill="#f0f6fc">Trace to test</text>
+<text x="84" y="802" font-size="15" fill="#8b949e">Freeze a run into a fixture. CI</text>
+<text x="84" y="824" font-size="15" fill="#8b949e">replays and audits it offline,</text>
+<text x="84" y="846" font-size="15" fill="#8b949e">with no keys and no network.</text>
+<rect x="84" y="868" width="314" height="28" rx="6" fill="#0d1117" stroke="#30363d"/>
+<text x="96" y="887" font-size="13" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#39d0d0">slaterun test</text>
+<rect x="455" y="678" width="370" height="236" rx="14" fill="#161b22" stroke="#30363d"/>
+<g transform="translate(483,702)"><rect width="40" height="40" rx="10" fill="#b1bac4" fill-opacity="0.15" stroke="#b1bac4" stroke-opacity="0.5"/><g fill="#b1bac4"><rect x="10" y="12" width="20" height="3" rx="1.5"/><rect x="10" y="19" width="20" height="3" rx="1.5"/><rect x="10" y="26" width="12" height="3" rx="1.5"/></g></g>
+<text x="483" y="774" font-size="22" font-weight="600" fill="#f0f6fc">Context offloading</text>
+<text x="483" y="802" font-size="15" fill="#8b949e">Old board entries collapse into a</text>
+<text x="483" y="824" font-size="15" fill="#8b949e">one-line index. Any entry stays one</text>
+<text x="483" y="846" font-size="15" fill="#8b949e">read_entry call away. No summaries.</text>
+<rect x="483" y="868" width="314" height="28" rx="6" fill="#0d1117" stroke="#30363d"/>
+<text x="495" y="887" font-size="13" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#b1bac4">view: { max: 40, pin: [question] }</text>
+<rect x="854" y="678" width="370" height="236" rx="14" fill="#161b22" stroke="#30363d"/>
+<g transform="translate(882,702)"><rect width="40" height="40" rx="10" fill="#ff7b72" fill-opacity="0.15" stroke="#ff7b72" stroke-opacity="0.5"/><g fill="#ff7b72"><rect x="12" y="19" width="16" height="12" rx="2"/><path d="M15 19v-4a5 5 0 0 1 10 0v4" fill="none" stroke="#ff7b72" stroke-width="3"/></g></g>
+<text x="882" y="774" font-size="22" font-weight="600" fill="#f0f6fc">OS sandbox</text>
+<text x="882" y="802" font-size="15" fill="#8b949e">Env scrubbing, Seatbelt and Landlock</text>
+<text x="882" y="824" font-size="15" fill="#8b949e">confinement. Network denied</text>
+<text x="882" y="846" font-size="15" fill="#8b949e">by default.</text>
+<rect x="882" y="868" width="314" height="28" rx="6" fill="#0d1117" stroke="#30363d"/>
+<text x="894" y="887" font-size="13" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#ff7b72">fs: workspace-write, net: deny</text>
+<text x="640" y="962" font-size="18" text-anchor="middle" fill="#8b949e">One Rust binary  ·  One SQLite file  ·  Live trace viewer  ·  No services</text>
 </g></svg>
