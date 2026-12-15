@@ -42,6 +42,10 @@ pub fn add_fixture(log: &Log, run_id: &str, dir: &Path, name: Option<&str>) -> R
         bail!("invalid fixture name `{raw_name}`");
     }
     let stem = raw_name.strip_suffix(".json").unwrap_or(raw_name);
+    // An empty or dotted stem writes `.json`, which `run_suite` would silently skip.
+    if stem.is_empty() || stem.starts_with('.') {
+        bail!("invalid fixture name `{raw_name}`");
+    }
     std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     let path = dir.join(format!("{stem}.json"));
     let fixture = Fixture {

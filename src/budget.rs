@@ -22,7 +22,7 @@ impl Budget {
     pub fn reserve(&self, price: Option<&Price>, request_bytes: usize, max_tokens: u32) -> Result<(), String> {
         let Some(limit) = self.usd else { return Ok(()) };
         let Some(p) = price else { return Err("budget.usd is set but the model has no price".into()) };
-        let worst = ((request_bytes as f64 / 2.0).ceil() * p.input + max_tokens as f64 * p.output) / 1e6;
+        let worst = worst_case(p, request_bytes, max_tokens);
         if self.spent + worst > limit {
             Err(format!(
                 "budget: ${:.4} spent + ${:.4} worst case for the next call > ${limit:.2} limit",
@@ -31,6 +31,13 @@ impl Budget {
         } else {
             Ok(())
         }
+    }
+
+    /// Charges the reserved worst case for a call that was billed but whose usage is unknown.
+    pub fn charge_worst(&mut self, p: &Price, request_bytes: usize, max_tokens: u32) -> f64 {
+        let cost = worst_case(p, request_bytes, max_tokens);
+        self.spent += cost;
+        cost
     }
 
     /// Adds the real cost of a call; prices are per 1M tokens.
@@ -53,6 +60,10 @@ impl Budget {
             _ => Ok(()),
         }
     }
+}
+
+fn worst_case(p: &Price, request_bytes: usize, max_tokens: u32) -> f64 {
+    ((request_bytes as f64 / 2.0).ceil() * p.input + max_tokens as f64 * p.output) / 1e6
 }
 
 #[cfg(test)]

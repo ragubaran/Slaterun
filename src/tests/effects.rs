@@ -129,3 +129,36 @@ async fn tools_recorded_runs_models_live_and_serves_recorded_tools() {
     let (_, s2) = tr.run(&log, &r2, "script.run", Some("v"), json!({"in": 2}), || ok(json!({"output": "s-live"}))).await.unwrap();
     assert_eq!(s2, json!({"output": "s-live"}));
 }
+
+#[tokio::test]
+async fn identical_requests_by_different_agents_keep_their_own_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = Log::open(&dir.path().join("t.db")).unwrap();
+    let r1 = log.start_run("c", None).unwrap();
+    let mut live = Effects::new(Mode::Live);
+    for (agent, n) in [("a", 1), ("b", 2)] {
+        live.run(&log, &r1, "tool.call", Some(agent), json!({"tool": "date"}), || async move {
+            Ok::<Value, anyhow::Error>(json!({"n": n}))
+        })
+        .await
+        .unwrap();
+    }
+    let rec = Recorded::from_events(&log.events(&r1, 0).unwrap());
+    let r2 = log.start_run("c", Some(r1.as_str())).unwrap();
+    let mut replay = Effects::new(Mode::Replay(rec));
+    // Replayed in the opposite order: each agent still gets the result it recorded.
+    for (agent, n) in [("b", 2), ("a", 1)] {
+        let (_, v) = replay
+            .run(&log, &r2, "tool.call", Some(agent), json!({"tool": "date"}), || async {
+                Err::<Value, anyhow::Error>(anyhow!("must not run live"))
+            })
+            .await
+            .unwrap();
+        assert_eq!(v, json!({"n": n}));
+    }
+    let err = replay
+        .run(&log, &r2, "tool.call", Some("c"), json!({"tool": "date"}), || async { Ok::<Value, anyhow::Error>(json!(0)) })
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("replay diverged"), "{err}");
+}

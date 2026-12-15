@@ -134,3 +134,21 @@ async fn serves_diff_between_two_runs_and_404_when_missing() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn rejects_requests_addressed_to_a_foreign_host() {
+    let (_dir, log, _run) = seeded();
+    let app = app(log);
+    let status = |host: &'static str| {
+        let app = app.clone();
+        async move {
+            app.oneshot(Request::get("/api/runs").header("host", host).body(Body::empty()).unwrap()).await.unwrap().status()
+        }
+    };
+    for ok in ["127.0.0.1:7878", "localhost:7878", "LOCALHOST", "[::1]:7878"] {
+        assert_eq!(status(ok).await, StatusCode::OK, "{ok}");
+    }
+    for bad in ["evil.example", "evil.example:7878", "127.0.0.1.evil.example", "localhost.evil.example:7878"] {
+        assert_eq!(status(bad).await, StatusCode::FORBIDDEN, "{bad}");
+    }
+}

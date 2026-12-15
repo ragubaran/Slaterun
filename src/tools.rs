@@ -159,7 +159,7 @@ impl AgentTools {
             ToolImpl::Think => ("ok".to_string(), false),
             ToolImpl::ReadFile => match scoped(base, &s("path")) {
                 Err(e) => (e, true),
-                Ok(p) => match tokio::fs::read_to_string(&p).await {
+                Ok(p) => match read_text(&p).await {
                     Ok(text) => (text, false),
                     Err(e) => (format!("read failed: {e}"), true),
                 },
@@ -169,6 +169,7 @@ impl AgentTools {
             }
             ToolImpl::WriteFile(_) => match scoped(base, &s("path")) {
                 Err(e) => (e, true),
+                Ok(p) if crate::sandbox::is_run_log(&p) => ("denied: the run log is not writable by agents".into(), true),
                 Ok(p) => {
                     if let Some(dir) = p.parent() {
                         let _ = tokio::fs::create_dir_all(dir).await;
@@ -191,6 +192,27 @@ impl AgentTools {
 
 fn result(output: String, is_error: bool, approved_by: &str) -> Value {
     json!({"output": output, "is_error": is_error, "approved_by": approved_by})
+}
+
+/// Reads a regular file, at most `OUTPUT_CAP` bytes. A FIFO or device would hang the run, and a huge file would flood
+/// the context and the event log.
+async fn read_text(p: &Path) -> std::io::Result<String> {
+    use tokio::io::AsyncReadExt;
+    if !tokio::fs::metadata(p).await?.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    let cap = crate::script::OUTPUT_CAP;
+    let mut buf = Vec::new();
+    tokio::fs::File::open(p).await?.take(cap as u64 + 1).read_to_end(&mut buf).await?;
+    let truncated = buf.len() > cap;
+    buf.truncate(cap);
+    let mut text = String::from_utf8(buf).or_else(|e| {
+        if truncated { Ok(String::from_utf8_lossy(e.as_bytes()).into_owned()) } else { Err(std::io::Error::other("not valid UTF-8")) }
+    })?;
+    if truncated {
+        text.push_str(&format!("\n[truncated to {cap} bytes]"));
+    }
+    Ok(text)
 }
 
 /// Relative paths inside `base` only; rejects `..`, absolute paths and symlinks escaping `base`.

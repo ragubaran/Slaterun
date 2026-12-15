@@ -77,3 +77,12 @@ fn finish_and_list_runs() {
     assert_eq!(cfg, "cfg text");
     assert!(log.run("missing").unwrap().is_none());
 }
+
+#[test]
+fn a_corrupt_payload_is_an_error_not_a_null_event() {
+    let (_dir, log) = temp_log();
+    let r = log.start_run("cfg", None).unwrap();
+    log.append(&r, "k", None, json!({"n": 1})).unwrap();
+    log.conn.execute("UPDATE events SET payload = 'not json'", []).unwrap();
+    assert!(log.events(&r, 0).is_err());
+}

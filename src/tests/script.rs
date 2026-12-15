@@ -46,6 +46,26 @@ async fn timeout_kills_the_whole_process_group() {
     let (out, err) = run_cmd(&sh(&script), dir.path(), None, 1, &SandboxCfg::default()).await;
     assert!(err && out.contains("timed out"), "{out}");
     let pid: i32 = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
-    let alive = std::process::Command::new("kill").args(["-0", &pid.to_string()]).status().unwrap().success();
-    assert!(!alive, "sleep pid {pid} is still alive after the timeout");
+    // A killed process stays a zombie until its (also killed) parent's init reaps it, so poll and ignore zombies.
+    let live = || {
+        let out = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap();
+        let stat = String::from_utf8_lossy(&out.stdout);
+        !stat.trim().is_empty() && !stat.trim().starts_with('Z')
+    };
+    for _ in 0..40 {
+        if !live() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("sleep pid {pid} is still alive after the timeout");
+}
+
+#[tokio::test]
+async fn a_child_that_echoes_a_large_stdin_does_not_deadlock() {
+    let dir = tempfile::tempdir().unwrap();
+    // 100 KB in, 100 KB out: both pipes fill unless stdin is written while stdout is read.
+    let input = "a".repeat(100_000);
+    let (out, err) = run_cmd(&["cat".to_string()], dir.path(), Some(input), 10, &SandboxCfg::default()).await;
+    assert!(!err && out.ends_with("[truncated to 50000 characters]"), "{}", &out[out.len().saturating_sub(80)..]);
 }

@@ -88,7 +88,7 @@ fn rejects_negative_prices_and_zero_numeric_bounds() {
         "anthropic/claude-sonnet-5-5: { input: -2.0, output: 10.0, cached_input: 0.2 }",
     );
     let e = errors_of(&bad_price);
-    assert!(e.contains("model `anthropic/claude-sonnet-5-5`: `input` price must not be negative"), "{e}");
+    assert!(e.contains("model `anthropic/claude-sonnet-5-5`: `input` price must be a finite, non-negative number"), "{e}");
 
     let zero_timeout = GOOD.replace("run: [python3, v.py]", "run: [python3, v.py]\n    timeout_secs: 0");
     let e = errors_of(&zero_timeout);
@@ -149,8 +149,8 @@ run:
 "#;
     let e = errors_of(bad);
     for expected in [
-        "`cached_input` price must not be negative",
-        "`cache_write` price must not be negative",
+        "`cached_input` price must be a finite, non-negative number",
+        "`cache_write` price must be a finite, non-negative number",
         "sandbox: invalid env variable name `BAD=1`",
         "sandbox: `writable` path must not be empty",
         "function `empty_fn`: `run` is empty",
@@ -167,4 +167,18 @@ run:
     ] {
         assert!(e.contains(expected), "missing `{expected}` in:\n{e}");
     }
+}
+
+#[test]
+fn rejects_non_finite_money_and_extra_overrides_of_max_tokens() {
+    let nan_price = GOOD.replace("input: 2.0, output: 10.0", "input: .nan, output: 10.0");
+    assert!(errors_of(&nan_price).contains("`input` price must be a finite, non-negative number"));
+
+    let nan_budget = GOOD.replace("budget: { usd: 1.5, steps: 10 }", "budget: { usd: .nan, steps: 10 }");
+    let e = errors_of(&nan_budget);
+    assert!(e.contains("`run.budget.usd` must be a finite, non-negative number"), "{e}");
+
+    let extra = GOOD.replace("    on: question\n    reads: [question, finding]\n    writes: [finding]\n", "    on: question\n    reads: [question, finding]\n    writes: [finding]\n    extra: { max_tokens: 999999 }\n");
+    let e = errors_of(&extra);
+    assert!(e.contains("set `max_tokens` on the agent, not `max_tokens` under `extra`"), "{e}");
 }

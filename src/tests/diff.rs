@@ -86,3 +86,20 @@ fn identical_and_diverged_runs_report_shared_prefix_tokens_cost_and_lcs_changes(
     assert!(diff_runs(&log, "missing", &r2).is_err());
     assert!(diff_runs(&log, &r1, "missing").is_err());
 }
+
+#[test]
+fn lcs_diff_trims_shared_ends_and_bounds_its_table() {
+    let v = |r: std::ops::Range<usize>, tag: &str| r.map(|i| format!("{tag}{i}")).collect::<Vec<_>>();
+    // A long shared prefix and suffix cost nothing: only the changed middle is aligned.
+    let mut old = v(0..5000, "same");
+    old.push("old".into());
+    old.extend(v(0..5000, "tail"));
+    let mut new = v(0..5000, "same");
+    new.push("new".into());
+    new.extend(v(0..5000, "tail"));
+    assert_eq!(lcs_diff(&old, &new), ["- old", "+ new"]);
+    // Two entirely different 3000-entry sequences exceed the cap and fall back to one replaced block.
+    let out = lcs_diff(&v(0..3000, "a"), &v(0..3000, "b"));
+    assert!(out[0].starts_with("~ 3000 x 3000 entries differ"), "{}", out[0]);
+    assert_eq!(out.len(), 1 + 3000 + 3000);
+}
