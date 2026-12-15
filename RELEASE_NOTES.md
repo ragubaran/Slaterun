@@ -5,9 +5,10 @@ Slaterun is an open-source agent runtime in one Rust binary with a built-in flig
 ## Highlights
 
 - **Shared-Board Orchestration & Static Checks:** Declare typed board kinds, model agents (`model:`), deterministic script participants (`run:`), and custom tool `functions` in one YAML file. `slaterun check` prints the static trigger table and warns about cycles, unwritten kinds, tool name collisions, disabled sandboxes, and unverified model-written `run.until` finishes.
+- **Verified Completion Pattern:** [`examples/verified-answer.yaml`](examples/verified-answer.yaml) has model agents research and draft an answer while a script participant ([`examples/checks/verify.py`](examples/checks/verify.py)) decides when the run is done, so the model never grades its own work.
 - **Exact Offline Replay, Resume & Fork:**
   - `slaterun replay <run-id>` reproduces any recorded run with zero network calls and verifies the root BLAKE3 event hash matches.
-  - `slaterun resume <run-id> <file>` continues an `interrupted` (`Ctrl-C`), `budget`-stopped, or crashed run from its recorded effects before switching live.
+  - `slaterun resume <run-id> <file>` continues an `interrupted`, `budget`-stopped, `error`, or crashed run from its recorded effects before switching live. `Ctrl-C` ends a run cleanly as `interrupted`; the budget covers the whole task across resumes.
   - `slaterun fork <run-id> --at <seq> <file>` branches from any event `#seq` (`0..=last_seq`) and continues live with edited prompts, models, or budgets.
 - **CI Regression Testing & Run Diffs:**
   - `slaterun diff <old> <new> [--json]` compares two runs across shared hash prefixes, board writes, tool/script calls, tokens, USD cost, and wall-clock duration.
@@ -20,6 +21,7 @@ Slaterun is an open-source agent runtime in one Rust binary with a built-in flig
 - **Cost & Context Controls:**
   - Pessimistic pre-call USD budget reservation (`run.budget.usd` / `run.budget.steps`) and per-agent exact-repeat loop detection (`loop_threshold`).
   - Block-aligned context offloading (`view: { max, pin }` + deterministic `read_entry` tool) preserving prompt-cache prefixes without lossy LLM summaries.
+- **Tested & Benchmarked:** CI runs `clippy -D warnings`, the test suite on Linux and macOS, a release build, and `cargo deny` on every pull request. `tests/benchmarks_and_live.rs` measures recorder overhead, cost accuracy, prompt-cache prefix stability and a board-vs-single-agent token baseline against a fake provider.
 - **Embedded Live Trace Viewer (`slaterun ui`):**
   - Zero-build single-page viewer on `http://127.0.0.1:7878` with live SSE streaming, budget meters, Audit card, side-by-side Run Diff selector, kind filters, `/` search, and light/dark themes.
 
@@ -29,6 +31,8 @@ Slaterun is an open-source agent runtime in one Rust binary with a built-in flig
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ragubaran/Slaterun/main/scripts/install.sh | sh
 ```
+
+The script downloads the tarball for your platform from the latest GitHub Release and checks it against the release's `SHA256SUMS` before installing to `~/.local/bin`. Override with `SLATERUN_VERSION=v0.1.0` and `SLATERUN_INSTALL_DIR=<dir>`. Tarballs (`slaterun-<tag>-<target>.tar.gz`, targets `x86_64`/`aarch64` for `unknown-linux-gnu` and `apple-darwin`) and `SHA256SUMS` can also be downloaded and verified by hand from the Releases page.
 
 ### From Source (Rust 1.89+)
 ```sh
@@ -44,6 +48,12 @@ cargo install --path .
 - **User-supplied model prices:** The pessimistic `budget.usd` guarantee holds only when prices configured under `models:` match your provider's billing rates.
 - **Local UI authentication:** `slaterun ui` binds strictly to `127.0.0.1` with no authentication and loads Inter / JetBrains Mono from Google Fonts (no run data is sent externally; offline rendering falls back to system fonts).
 - **MCP transport:** Stdio MCP servers are supported today; Streamable HTTP MCP transport is planned for a future release.
+- **`resume` and `fork` need the config file:** relative paths for scripts and functions resolve against its directory, which the stored config does not record. An edit that changes a request (an instruction or a model) before the switch point ends the run with `replay diverged`; editing a run in place is planned for v2.
+- **Live providers are not in CI:** automated tests use a fake provider. Set `SLATERUN_LIVE_MODEL` to run the opt-in live smoke test against a real provider.
+
+## Not in This Release
+
+Planned for later versions: parallel wakes, escrow budgets, breakpoints with edit-and-continue, trust labels, the domain-level egress proxy, OpenTelemetry export, a fresh agent wake on context pressure, and harness participants such as Claude Code.
 
 ## License & Trademark
 
