@@ -32,7 +32,8 @@ run:
     std::fs::write(dir.path().join("r.jsonl"), format!("{post_draft}\n{finish}\n")).unwrap();
 
     let invoke = |args: &[&str]| {
-        let mut full = vec!["slaterun", "--db", db.to_str().unwrap()];
+        let state = dir.path().join("state");
+        let mut full = vec!["slaterun", "--db", db.to_str().unwrap(), "--state-dir", state.to_str().unwrap()];
         full.extend_from_slice(args);
         Cli::try_parse_from(full).unwrap()
     };
@@ -102,7 +103,8 @@ run:
     std::fs::write(dir.path().join("r.jsonl"), format!("{post_draft}\n{finish}\n")).unwrap();
 
     let invoke = |args: &[&str]| {
-        let mut full = vec!["slaterun", "--db", db.to_str().unwrap()];
+        let state = dir.path().join("state");
+        let mut full = vec!["slaterun", "--db", db.to_str().unwrap(), "--state-dir", state.to_str().unwrap()];
         full.extend_from_slice(args);
         Cli::try_parse_from(full).unwrap()
     };

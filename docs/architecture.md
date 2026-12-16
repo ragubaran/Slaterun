@@ -59,6 +59,8 @@ slaterun is one Rust crate, `slaterun`, with a library and a binary. It runs one
 | `src/check.rs` | trigger table, cycle, unwritten-kind and model-ends-run warnings | config |
 | `src/audit.rs` | `audit`, `audit_run`: repeated work, unresolved failures, unverified finish | config, log, canon |
 | `src/diff.rs` | `diff_runs`, `diff_events`: shared hash prefix, LCS over board writes and effects, token, cost and time deltas | log, canon |
+| `src/state.rs` | state directory, default run log path, head-hash anchors | canon, log |
+| `src/verify.rs` | `verify_run`, `chain_problems`: recompute the hash chain, compare the head with the anchor | log |
 | `src/testing.rs` | `add_fixture`, `run_suite`: trace-to-test fixtures and `--tools-recorded` checks | audit, diff, scheduler, log |
 | `src/board.rs` | `Entry`, `Board`, field validation, JSON Schema for kinds | config types |
 | `src/provider.rs` | neutral message types, `Provider`, `Providers`, render/send/parse | config, canon |
@@ -100,7 +102,7 @@ agent::model_step
 ```
 
 ## 5. Storage
-File: `slaterun.db`, with SQLite's `-wal` and `-shm` files alongside it.
+File: `--db`, by default `~/.local/state/slaterun/<directory>-<hash>.db` (one per working directory, in `$XDG_STATE_HOME` when set), with SQLite's `-wal` and `-shm` files alongside it. The default sits outside every directory an agent's sandbox can write. When a run ends, `src/state.rs` also appends `run_id head` to `anchors` in the same state directory; `slaterun verify` (`src/verify.rs`) recomputes the hash chain and compares the head with that copy.
 
 ```sql
 CREATE TABLE runs (
@@ -169,7 +171,7 @@ An agent with `view: { max, pin }` gets a bounded board view without a summary. 
 | Boundary | What crosses it | v0 control |
 |---|---|---|
 | Network to providers | request bodies, API keys in headers | keys come from the environment at send time; never logged |
-| Child processes (shell, functions, scripts) | JSON on stdin, text on stdout and stderr | env scrubbing, OS sandbox (`workspace-write` + `net: deny` default via Seatbelt / Landlock + seccomp), approvals, timeouts, output cap; the run log, and the directories that hold it, are denied to them (Seatbelt) and the log to `write_file` (checked on the opened file, not just the path), but on Linux a `shell` tool can still reach a log inside a writable directory |
+| Child processes (shell, functions, scripts) | JSON on stdin, text on stdout and stderr | env scrubbing, OS sandbox (`workspace-write` + `net: deny` default via Seatbelt / Landlock + seccomp), approvals, timeouts, output cap; the run log, and the directories that hold it, are denied to them (Seatbelt) and the log to `write_file` (checked on the opened file, not just the path), but on Linux a `shell` tool could reach a log inside a writable directory, so `run`, `resume` and `fork` refuse to start such an agent (`--allow-exposed-log` overrides) and the default log is outside every writable directory |
 | MCP servers | MCP JSON-RPC over stdio | env scrubbing, OS sandbox, approvals; listing and calls recorded |
 | Local browser | event JSON | bound to 127.0.0.1; requests must be addressed to a loopback host (DNS-rebinding guard); rendered with `textContent` |
 

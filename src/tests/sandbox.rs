@@ -248,3 +248,15 @@ async fn sandboxed_commands_cannot_hard_link_outside_files_into_the_workspace() 
     let (out, _) = run_cmd(&sh(script), dir.path(), None, 5, &SandboxCfg::default()).await;
     assert_eq!(out.trim(), "refused", "an outside file was hard-linked into the workspace");
 }
+
+#[test]
+fn a_log_is_exposed_when_the_sandbox_can_write_its_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let sb = SandboxCfg::default();
+    assert!(log_exposed_at(&dir.path().join("slaterun.db"), dir.path(), &sb), "inside the project");
+    assert!(!log_exposed_at(Path::new("/slaterun-state-not-writable/x.db"), dir.path(), &sb), "outside every writable root");
+    let off = SandboxCfg { fs: SandboxFs::Off, ..SandboxCfg::default() };
+    assert!(log_exposed_at(Path::new("/slaterun-state-not-writable/x.db"), dir.path(), &off), "fs: off can write anywhere");
+    let read_only = SandboxCfg { fs: SandboxFs::ReadOnly, ..SandboxCfg::default() };
+    assert!(!log_exposed_at(&dir.path().join("slaterun.db"), dir.path(), &read_only), "read-only cannot write at all");
+}

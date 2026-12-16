@@ -1,5 +1,12 @@
 use std::process::Command;
 
+/// The binary with its state directory inside `dir`, so a test never writes into the real home directory.
+fn slaterun_in(dir: &std::path::Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_slaterun"));
+    cmd.arg("--state-dir").arg(dir.join("state"));
+    cmd
+}
+
 #[test]
 fn check_run_replay_and_show_through_the_binary() {
     let dir = tempfile::tempdir().unwrap();
@@ -27,35 +34,34 @@ run:
         {"id": "c1", "type": "function", "function": {"name": "post", "arguments": "{\"kind\":\"answer\",\"data\":{\"text\":\"hello\"}}"}}]}}]});
     let done = serde_json::json!({"choices": [{"message": {"role": "assistant", "content": "done"}}]});
     std::fs::write(dir.path().join("responses.jsonl"), format!("{post}\n{done}\n")).unwrap();
-    let bin = env!("CARGO_BIN_EXE_slaterun");
     let db = dir.path().join("t.db");
 
-    let check = Command::new(bin).arg("check").arg(&cfg).output().unwrap();
+    let check = slaterun_in(dir.path()).arg("check").arg(&cfg).output().unwrap();
     assert!(check.status.success(), "{}", String::from_utf8_lossy(&check.stderr));
     let check_out = String::from_utf8_lossy(&check.stdout);
     assert!(check_out.contains("answer") && check_out.contains("sandbox: fs=workspace-write, net=deny"), "{check_out}");
 
-    let run = Command::new(bin).arg("--db").arg(&db).arg("run").arg(&cfg).output().unwrap();
+    let run = slaterun_in(dir.path()).arg("--db").arg(&db).arg("run").arg(&cfg).output().unwrap();
     let stdout = String::from_utf8_lossy(&run.stdout).to_string();
     assert!(run.status.success(), "{stdout}{}", String::from_utf8_lossy(&run.stderr));
     assert!(stdout.trim_end().ends_with(": done"), "{stdout}");
     let run_id = stdout.split_whitespace().nth(1).unwrap().trim_end_matches(':').to_string();
 
-    let replay = Command::new(bin).arg("--db").arg(&db).args(["replay", &run_id]).output().unwrap();
+    let replay = slaterun_in(dir.path()).arg("--db").arg(&db).args(["replay", &run_id]).output().unwrap();
     let replay_out = String::from_utf8_lossy(&replay.stdout).to_string();
     assert!(replay.status.success() && replay_out.starts_with("identical"), "{replay_out}");
 
-    let audit = Command::new(bin).arg("--db").arg(&db).args(["audit", &run_id]).output().unwrap();
+    let audit = slaterun_in(dir.path()).arg("--db").arg(&db).args(["audit", &run_id]).output().unwrap();
     let audit_out = String::from_utf8_lossy(&audit.stdout);
     assert!(!audit.status.success() && audit_out.contains("model agent `solo` (unverified)"), "{audit_out}");
 
-    let show = Command::new(bin).arg("--db").arg(&db).args(["show", &run_id]).output().unwrap();
+    let show = slaterun_in(dir.path()).arg("--db").arg(&db).args(["show", &run_id]).output().unwrap();
     assert!(String::from_utf8_lossy(&show.stdout).contains("board.write"));
 
-    let runs = Command::new(bin).arg("--db").arg(&db).arg("runs").output().unwrap();
+    let runs = slaterun_in(dir.path()).arg("--db").arg(&db).arg("runs").output().unwrap();
     assert!(String::from_utf8_lossy(&runs.stdout).contains("replay of"));
 
-    let bad = Command::new(bin).arg("check").arg(dir.path().join("missing.yaml")).output().unwrap();
+    let bad = slaterun_in(dir.path()).arg("check").arg(dir.path().join("missing.yaml")).output().unwrap();
     assert!(!bad.status.success());
 }
 
@@ -86,7 +92,7 @@ fn ctrl_c_interrupts_a_run_and_resume_finishes_it() {
     )
     .unwrap();
     let db = dir.path().join("t.db");
-    let child = Command::new(env!("CARGO_BIN_EXE_slaterun"))
+    let child = slaterun_in(dir.path())
         .arg("--db")
         .arg(&db)
         .arg("run")
@@ -112,16 +118,15 @@ fn ctrl_c_interrupts_a_run_and_resume_finishes_it() {
     // Nothing was recorded before the interrupt, so the resumed run goes live at once.
     std::fs::write(&cfg, "board: {go: {}}\nagents:\n  slow: { run: [\"true\"], on: go, writes: [] }\nrun: { post: { go: {} } }\n")
         .unwrap();
-    let bin = env!("CARGO_BIN_EXE_slaterun");
-    let resumed = Command::new(bin).arg("--db").arg(&db).args(["resume", &run_id]).arg(&cfg).output().unwrap();
+    let resumed = slaterun_in(dir.path()).arg("--db").arg(&db).args(["resume", &run_id]).arg(&cfg).output().unwrap();
     let resumed_out = String::from_utf8_lossy(&resumed.stdout);
     assert!(resumed.status.success(), "{resumed_out}{}", String::from_utf8_lossy(&resumed.stderr));
     assert!(resumed_out.trim_end().ends_with(&format!(": quiet (resumed from {run_id})")), "{resumed_out}");
-    let runs = Command::new(bin).arg("--db").arg(&db).arg("runs").output().unwrap();
+    let runs = slaterun_in(dir.path()).arg("--db").arg(&db).arg("runs").output().unwrap();
     let runs_out = String::from_utf8_lossy(&runs.stdout);
     assert!(runs_out.contains("interrupted") && runs_out.contains(&format!("resumed from {run_id}")), "{runs_out}");
     let resumed_id = resumed_out.split_whitespace().nth(1).unwrap().trim_end_matches(':').to_string();
-    let audit = Command::new(bin).arg("--db").arg(&db).args(["audit", &resumed_id]).output().unwrap();
+    let audit = slaterun_in(dir.path()).arg("--db").arg(&db).args(["audit", &resumed_id]).output().unwrap();
     assert!(audit.status.success(), "{}", String::from_utf8_lossy(&audit.stdout));
 }
 
@@ -163,22 +168,21 @@ run:
         {"id": "c1", "type": "function", "function": {"name": "post", "arguments": "{\"kind\":\"draft\",\"data\":{\"text\":\"hello\"}}"}}]}}]});
     let done = serde_json::json!({"choices": [{"message": {"role": "assistant", "content": "done"}}]});
     std::fs::write(dir.path().join("responses.jsonl"), format!("{post}\n{done}\n")).unwrap();
-    let bin = env!("CARGO_BIN_EXE_slaterun");
     let db = dir.path().join("t.db");
-    let slaterun = |args: &[&str]| Command::new(bin).arg("--db").arg(&db).args(args).output().unwrap();
+    let slaterun = |args: &[&str]| slaterun_in(dir.path()).arg("--db").arg(&db).args(args).output().unwrap();
 
-    let run = Command::new(bin).arg("--db").arg(&db).arg("run").arg(&cfg).output().unwrap();
+    let run = slaterun_in(dir.path()).arg("--db").arg(&db).arg("run").arg(&cfg).output().unwrap();
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
     let run_id = run_id_of(&run.stdout);
     assert!(slaterun(&["audit", &run_id]).status.success(), "a script-verified run audits clean");
 
     // fork: replays the recorded prefix, goes live afterwards, and records its lineage.
-    let fork = Command::new(bin).arg("--db").arg(&db).args(["fork", &run_id, "--at", "3"]).arg(&cfg).output().unwrap();
+    let fork = slaterun_in(dir.path()).arg("--db").arg(&db).args(["fork", &run_id, "--at", "3"]).arg(&cfg).output().unwrap();
     let fork_out = String::from_utf8_lossy(&fork.stdout).to_string();
     assert!(fork.status.success(), "{fork_out}{}", String::from_utf8_lossy(&fork.stderr));
     assert!(fork_out.trim_end().ends_with(&format!(": done (forked from {run_id}@#3)")), "{fork_out}");
     let fork_id = run_id_of(fork.stdout.as_slice());
-    let past_the_end = Command::new(bin).arg("--db").arg(&db).args(["fork", &run_id, "--at", "9999"]).arg(&cfg).output().unwrap();
+    let past_the_end = slaterun_in(dir.path()).arg("--db").arg(&db).args(["fork", &run_id, "--at", "9999"]).arg(&cfg).output().unwrap();
     assert!(!past_the_end.status.success(), "fork past the last event must fail");
 
     // diff: same config, so the fork is identical to its source.
@@ -203,4 +207,83 @@ run:
     std::fs::write(&fixture, json.to_string()).unwrap();
     let broken = slaterun(&["test", "--dir", fixtures_arg]);
     assert!(!broken.status.success() && String::from_utf8_lossy(&broken.stdout).contains("FAIL smoke"));
+}
+
+/// One model agent that posts an answer; `toolsets` is spliced into the agent (for example a shell tool).
+fn write_solo_agent(dir: &std::path::Path, toolsets: &str) -> std::path::PathBuf {
+    let cfg = dir.join("agent.yaml");
+    std::fs::write(
+        &cfg,
+        format!(
+            r#"
+providers:
+  fake: {{ kind: script, responses: responses.jsonl }}
+board:
+  question: {{ text: string }}
+  answer: {{ text: string }}
+agents:
+  solo:
+    model: fake/m
+    on: question
+    writes: [answer]
+{toolsets}run:
+  post: {{ question: {{ text: "hi" }} }}
+  until: answer
+"#
+        ),
+    )
+    .unwrap();
+    let post = serde_json::json!({"choices": [{"message": {"role": "assistant", "content": null, "tool_calls": [
+        {"id": "c1", "type": "function", "function": {"name": "post", "arguments": "{\"kind\":\"answer\",\"data\":{\"text\":\"hello\"}}"}}]}}]});
+    let done = serde_json::json!({"choices": [{"message": {"role": "assistant", "content": "done"}}]});
+    std::fs::write(dir.join("responses.jsonl"), format!("{post}\n{done}\n")).unwrap();
+    cfg
+}
+
+#[test]
+fn verify_and_the_default_log_location_work_through_the_binary() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = write_solo_agent(dir.path(), "");
+    let at = |args: &[&str]| slaterun_in(dir.path()).current_dir(dir.path()).args(args).output().unwrap();
+
+    // No --db: the log goes to the state directory, not into the working directory.
+    let run = at(&["run", cfg.to_str().unwrap()]);
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    let run_id = run_id_of(&run.stdout);
+    let state = dir.path().join("state");
+    let dbs: Vec<_> = std::fs::read_dir(&state).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "db")).collect();
+    assert_eq!(dbs.len(), 1, "expected one default log in {state:?}");
+    assert!(!dir.path().join("slaterun.db").exists());
+    assert!(std::fs::read_to_string(state.join("anchors")).unwrap().contains(&run_id));
+
+    let verify = at(&["verify", &run_id]);
+    let out = String::from_utf8_lossy(&verify.stdout);
+    assert!(verify.status.success(), "{out}");
+    assert!(out.contains("anchor: matches") && out.contains("ok: the log is intact"), "{out}");
+
+    // Edit one recorded event behind the binary's back.
+    let conn = rusqlite::Connection::open(dbs[0].path()).unwrap();
+    conn.execute("UPDATE events SET payload = '{\"edited\":true}' WHERE run_id = ?1 AND seq = 2", [&run_id]).unwrap();
+    drop(conn);
+    let verify = at(&["verify", &run_id]);
+    let out = String::from_utf8_lossy(&verify.stdout);
+    assert!(!verify.status.success() && out.contains("FAILED") && out.contains("#2"), "{out}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_shell_tool_with_the_log_in_a_writable_directory_is_refused_on_linux() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = write_solo_agent(dir.path(), "    toolsets: [{ type: shell, approve: auto }]\n");
+    let db = dir.path().join("t.db");
+    let run = |extra: &[&str]| slaterun_in(dir.path()).arg("--db").arg(&db).arg("run").arg(&cfg).args(extra).output().unwrap();
+
+    let refused = run(&[]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success() && stderr.contains("--allow-exposed-log"), "{stderr}");
+    assert!(!db.exists() || std::fs::metadata(&db).unwrap().len() == 0, "nothing may run before the refusal");
+
+    let allowed = run(&["--allow-exposed-log"]);
+    assert!(allowed.status.success(), "{}", String::from_utf8_lossy(&allowed.stderr));
+    assert!(String::from_utf8_lossy(&allowed.stderr).contains("warning: agent `solo` has a shell tool"));
 }

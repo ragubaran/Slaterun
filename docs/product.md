@@ -305,7 +305,7 @@ Project license: **MIT**, the simplest permissive license, compatible with every
 - **Name:** slaterun. A slate is a board you write on, and every run is recorded.
 - **Identifiers:**
   - Binary and crate: `slaterun`
-  - Database file: `slaterun.db`
+  - Database file: `~/.local/state/slaterun/<directory>-<hash>.db` by default, or `--db`
   - Environment variables: `SLATERUN_*`
   - Future workspace crates: `slaterun-log`, `slaterun-config`, `slaterun-llm`, `slaterun-tools`, `slaterun-mcp`, `slaterun-core`, `slaterun-ui`, `slaterun-cli`
 - **Availability** (checked 2026-10-12):

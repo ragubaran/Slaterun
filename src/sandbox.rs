@@ -55,8 +55,13 @@ pub fn is_run_log_file(f: &std::fs::File) -> bool {
 /// True when the run log sits inside a directory that `sb` lets sandboxed commands write. On Linux, Landlock
 /// cannot carve a file out of a writable directory, so a `shell` tool could rewrite the log there.
 pub fn run_log_exposed(cwd: &Path, sb: &SandboxCfg) -> bool {
-    let (Some(log), Ok(roots)) = (RUN_LOG.get().and_then(|v| v.first()), writable_roots(cwd, sb)) else { return false };
-    roots.iter().any(|r| log.starts_with(r))
+    RUN_LOG.get().and_then(|v| v.first()).is_some_and(|log| log_exposed_at(log, cwd, sb))
+}
+
+/// Whether a log at `log` is somewhere a sandboxed command can write: anywhere with `fs: off`, otherwise under one
+/// of the writable roots.
+pub fn log_exposed_at(log: &Path, cwd: &Path, sb: &SandboxCfg) -> bool {
+    sb.fs == SandboxFs::Off || writable_roots(cwd, sb).is_ok_and(|roots| roots.iter().any(|r| log.starts_with(r)))
 }
 
 /// Safe baseline environment variables forwarded to child processes.
