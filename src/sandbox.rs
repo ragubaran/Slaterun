@@ -33,8 +33,15 @@ pub fn protect_run_log(db: &Path) {
     let _ = RUN_LOG.set(paths);
 }
 
+/// Whether `path` is the run log. Compares file identity (device and inode) as well as names, because path strings
+/// differ for one file: macOS volumes are case-insensitive (`realpath` keeps the case it was given) and a hard
+/// link is a second name for the same inode.
 pub fn is_run_log(path: &Path) -> bool {
-    RUN_LOG.get().is_some_and(|v| v.iter().any(|p| p == path))
+    use std::os::unix::fs::MetadataExt;
+    let Some(log) = RUN_LOG.get() else { return false };
+    let id = |p: &Path| std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+    let target = id(path);
+    log.iter().any(|p| p.as_os_str().eq_ignore_ascii_case(path.as_os_str()) || (target.is_some() && id(p) == target))
 }
 
 /// True when the run log sits inside a directory that `sb` lets sandboxed commands write. On Linux, Landlock

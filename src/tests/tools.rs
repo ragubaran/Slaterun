@@ -205,5 +205,14 @@ async fn write_file_cannot_overwrite_the_run_log() {
         assert_eq!(r["is_error"], true, "{name}");
         assert!(r["output"].as_str().unwrap().contains("run log"), "{r}");
     }
+    // Other names for the same file are refused too: a different case (macOS volumes are case-insensitive) and a hard link.
+    std::fs::hard_link(base.join("slaterun.db"), base.join("alias.txt")).unwrap();
+    for name in ["SLATERUN.DB", "alias.txt"] {
+        let r = t.exec(&m, base, "write_file", &json!({"path": name, "content": "forged"})).await.unwrap();
+        assert_eq!(r["is_error"], true, "{name}");
+    }
     assert_eq!(std::fs::read_to_string(base.join("slaterun.db")).unwrap(), "log");
+    // An unrelated file is still writable.
+    let r = t.exec(&m, base, "write_file", &json!({"path": "notes.txt", "content": "ok"})).await.unwrap();
+    assert_eq!(r["is_error"], false);
 }
