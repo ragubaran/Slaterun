@@ -16,6 +16,7 @@ slaterun is an open-source agent runtime in one Rust binary with a built-in flig
   - `slaterun diff <old> <new> [--json]` compares two runs across shared hash prefixes, board writes, tool/script calls, tokens, USD cost, and wall-clock duration.
   - `slaterun test add <run-id>` freezes a run into a self-contained JSON fixture; `slaterun test` replays and audits every fixture offline in CI (`--tools-recorded <file>` runs upgraded prompts/models live while serving recorded tool/MCP results with zero external side effects).
   - `slaterun audit <run-id>` flags repeated work, unresolved failures, and unverified finishes (exit code `1` for CI).
+  - `slaterun verify <run-id>` recomputes a run's hash chain and compares its head with a copy recorded outside the log when the run ended (exit code `1` if either differs).
 - **OS Sandbox & Secret Hygiene (Enabled by Default):**
   - Default `sandbox: { fs: workspace-write, net: deny }` across `shell`, `functions`, `run:` scripts, and stdio MCP servers (with per-agent overrides).
   - Scrubs inherited environment variables (`env_clear()` + safe baseline + `sandbox.env` allowlist) so provider API keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, …) never leak into child processes.
@@ -49,7 +50,7 @@ cargo install --path .
 - **Sequential steps & storage growth:** Steps execute sequentially within a run (parallel wakes arrive in v1), and full model request bodies are stored per turn until v1 message deduplication and `zstd` compression land.
 - **User-supplied model prices:** The pessimistic `budget.usd` guarantee holds only when prices configured under `models:` match your provider's billing rates.
 - **Local UI authentication:** `slaterun ui` binds strictly to `127.0.0.1` with no authentication and loads Inter / JetBrains Mono from Google Fonts (no run data is sent externally; offline rendering falls back to system fonts).
-- **Run log on Linux:** Landlock cannot deny a single file inside a writable directory, so a `shell` tool can modify a run log kept in the project or `/tmp` (`slaterun run` warns; use `--db` elsewhere). macOS denies it, and `write_file` refuses it on both.
+- **Run log on Linux:** Landlock cannot deny a single file inside a writable directory, so a `shell` tool could modify a run log kept in the project or `/tmp`. The default log now lives under `~/.local/state/slaterun/`, and `run`, `resume` and `fork` refuse to start an agent with a `shell` tool when the log is somewhere its sandbox can write (`--allow-exposed-log` overrides). macOS denies it, and `write_file` refuses it on both.
 - **Sandbox reads are unrestricted:** the OS sandbox confines writes and network, not reads. Keep `net: deny` for agents that run model-chosen commands.
 - **`audit` is a heuristic:** a failed tool call counts as resolved by any later successful call of the same tool by the same agent, whatever its arguments.
 - **MCP transport:** Stdio MCP servers are supported today; Streamable HTTP MCP transport is planned for a future release.

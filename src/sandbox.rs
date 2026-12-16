@@ -19,18 +19,33 @@ use tokio::process::Command;
 /// The run log (`--db` plus its `-wal` and `-shm` files), which agents must not be able to rewrite.
 static RUN_LOG: OnceLock<Vec<PathBuf>> = OnceLock::new();
 
-/// Registers the run log as off-limits to sandboxed commands (Seatbelt deny rule) and to `write_file`.
-pub fn protect_run_log(db: &Path) {
-    let abs = if db.is_absolute() { db.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(db) };
-    let (Some(parent), Some(name)) = (abs.parent(), abs.file_name()) else { return };
-    let base = parent.canonicalize().unwrap_or_else(|_| parent.to_path_buf()).join(name);
+/// Registers the run log, and the anchor file in `state` if there is one, as off-limits to sandboxed commands
+/// (Seatbelt deny rule) and to `write_file`.
+pub fn protect_run_log(db: &Path, state: Option<&Path>) {
+    let paths = protected_paths(db, state, &std::env::current_dir().unwrap_or_default());
+    if !paths.is_empty() {
+        let _ = RUN_LOG.set(paths);
+    }
+}
+
+/// The files agents must not write, as the OS will see them: absolute, with symlinks in the existing part of the path
+/// resolved (a directory that does not exist yet keeps its name). A Seatbelt rule only matches the real path.
+fn protected_paths(db: &Path, state: Option<&Path>, cwd: &Path) -> Vec<PathBuf> {
+    let absolute = |p: &Path| if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) };
+    let resolve = |p: PathBuf| canonicalize_existing_prefix(&p).unwrap_or(p);
+    let abs = absolute(db);
+    let (Some(parent), Some(name)) = (abs.parent(), abs.file_name()) else { return Vec::new() };
+    let base = resolve(parent.to_path_buf()).join(name);
     let mut paths = vec![base.clone()];
     for suffix in ["-wal", "-shm"] {
         let mut p = base.clone().into_os_string();
         p.push(suffix);
         paths.push(p.into());
     }
-    let _ = RUN_LOG.set(paths);
+    if let Some(state) = state {
+        paths.push(crate::state::anchors_path(&resolve(absolute(state))));
+    }
+    paths
 }
 
 /// Whether `path` is the run log. Compares file identity (device and inode) as well as names, because path strings
@@ -55,8 +70,13 @@ pub fn is_run_log_file(f: &std::fs::File) -> bool {
 /// True when the run log sits inside a directory that `sb` lets sandboxed commands write. On Linux, Landlock
 /// cannot carve a file out of a writable directory, so a `shell` tool could rewrite the log there.
 pub fn run_log_exposed(cwd: &Path, sb: &SandboxCfg) -> bool {
-    let (Some(log), Ok(roots)) = (RUN_LOG.get().and_then(|v| v.first()), writable_roots(cwd, sb)) else { return false };
-    roots.iter().any(|r| log.starts_with(r))
+    RUN_LOG.get().is_some_and(|paths| paths.iter().any(|p| log_exposed_at(p, cwd, sb)))
+}
+
+/// Whether a log at `log` is somewhere a sandboxed command can write: anywhere with `fs: off`, otherwise under one
+/// of the writable roots.
+pub fn log_exposed_at(log: &Path, cwd: &Path, sb: &SandboxCfg) -> bool {
+    sb.fs == SandboxFs::Off || writable_roots(cwd, sb).is_ok_and(|roots| roots.iter().any(|r| log.starts_with(r)))
 }
 
 /// Safe baseline environment variables forwarded to child processes.
