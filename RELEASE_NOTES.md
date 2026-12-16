@@ -19,7 +19,7 @@ slaterun is an open-source agent runtime in one Rust binary with a built-in flig
 - **OS Sandbox & Secret Hygiene (Enabled by Default):**
   - Default `sandbox: { fs: workspace-write, net: deny }` across `shell`, `functions`, `run:` scripts, and stdio MCP servers (with per-agent overrides).
   - Scrubs inherited environment variables (`env_clear()` + safe baseline + `sandbox.env` allowlist) so provider API keys (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, …) never leak into child processes.
-  - Enforces filesystem and network boundaries via **Seatbelt (`sandbox-exec`)** on macOS and **Landlock (`ABI v1+`) + seccomp-bpf** on Linux, plus symlink-safe `read_file` / `write_file` scoping.
+  - Enforces filesystem and network boundaries via **Seatbelt (`sandbox-exec`)** on macOS and **Landlock (`ABI v1+`) + seccomp-bpf** on Linux, plus symlink-safe `read_file` / `write_file` scoping (`write_file` opens each path component with no-follow, so a link swapped in mid-call cannot redirect it). The Linux filter also refuses `io_uring_setup` and other-ABI syscalls, which would otherwise bypass `net: deny`.
 - **Cost & Context Controls:**
   - Pessimistic pre-call USD budget reservation (`run.budget.usd` / `run.budget.steps`) and per-agent exact-repeat loop detection (`loop_threshold`).
   - Block-aligned context offloading (`view: { max, pin }` + deterministic `read_entry` tool) preserving prompt-cache prefixes without lossy LLM summaries.

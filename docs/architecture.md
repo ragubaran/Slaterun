@@ -169,7 +169,7 @@ An agent with `view: { max, pin }` gets a bounded board view without a summary. 
 | Boundary | What crosses it | v0 control |
 |---|---|---|
 | Network to providers | request bodies, API keys in headers | keys come from the environment at send time; never logged |
-| Child processes (shell, functions, scripts) | JSON on stdin, text on stdout and stderr | env scrubbing, OS sandbox (`workspace-write` + `net: deny` default via Seatbelt / Landlock + seccomp), approvals, timeouts, output cap; the run log is denied to them (Seatbelt) and to `write_file`, but on Linux a `shell` tool can still reach a log inside a writable directory |
+| Child processes (shell, functions, scripts) | JSON on stdin, text on stdout and stderr | env scrubbing, OS sandbox (`workspace-write` + `net: deny` default via Seatbelt / Landlock + seccomp), approvals, timeouts, output cap; the run log, and the directories that hold it, are denied to them (Seatbelt) and the log to `write_file` (checked on the opened file, not just the path), but on Linux a `shell` tool can still reach a log inside a writable directory |
 | MCP servers | MCP JSON-RPC over stdio | env scrubbing, OS sandbox, approvals; listing and calls recorded |
 | Local browser | event JSON | bound to 127.0.0.1; requests must be addressed to a loopback host (DNS-rebinding guard); rendered with `textContent` |
 

@@ -72,6 +72,29 @@ fn duplicate_tool_names_fail() {
     assert!(build(&cfg, &agent, &[dup]).unwrap_err().to_string().contains("duplicate tool name `think`"));
 }
 
+#[test]
+fn write_beneath_never_follows_a_symlink() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret.txt"), "keep").unwrap();
+
+    write_beneath(&root, Path::new("a/b/c.txt"), b"hello").unwrap();
+    assert_eq!(std::fs::read_to_string(root.join("a/b/c.txt")).unwrap(), "hello");
+    write_beneath(&root, Path::new("a/b/c.txt"), b"hi").unwrap();
+    assert_eq!(std::fs::read_to_string(root.join("a/b/c.txt")).unwrap(), "hi", "an overwrite truncates");
+
+    // What a symlink swapped in after `scoped` checked the path looks like: a directory, or the file itself.
+    symlink(outside.path(), root.join("swapped")).unwrap();
+    assert!(write_beneath(&root, Path::new("swapped/pwn.txt"), b"x").is_err());
+    symlink(outside.path().join("secret.txt"), root.join("link.txt")).unwrap();
+    assert!(write_beneath(&root, Path::new("link.txt"), b"x").is_err());
+    assert!(write_beneath(&root, Path::new("../escape.txt"), b"x").is_err());
+    assert!(!outside.path().join("pwn.txt").exists());
+    assert_eq!(std::fs::read_to_string(outside.path().join("secret.txt")).unwrap(), "keep");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn symlinks_escaping_project_are_rejected() {
@@ -211,6 +234,9 @@ async fn write_file_cannot_overwrite_the_run_log() {
         let r = t.exec(&m, base, "write_file", &json!({"path": name, "content": "forged"})).await.unwrap();
         assert_eq!(r["is_error"], true, "{name}");
     }
+    // The path check can be raced, so the file that was actually opened is checked too; a hard link is the same inode.
+    let err = write_beneath(&base.canonicalize().unwrap(), Path::new("alias.txt"), b"forged").unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
     assert_eq!(std::fs::read_to_string(base.join("slaterun.db")).unwrap(), "log");
     // An unrelated file is still writable.
     let r = t.exec(&m, base, "write_file", &json!({"path": "notes.txt", "content": "ok"})).await.unwrap();
