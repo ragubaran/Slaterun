@@ -1,0 +1,19 @@
+.worktrees/
+
+# Added by cargo
+
+/target
+*.db
+*.db-wal
+*.db-shm
+
+# Docs: only these ship in the open-source repo; the rest stays local
+/docs/*
+!/docs/product.md
+!/docs/architecture.md
+
+# Local tooling
+.claude/
+.playwright-mcp/
+.cloud/
+.mcp.json

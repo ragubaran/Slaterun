@@ -1,0 +1,265 @@
+use crate::board::{Fields, schema_for};
+use crate::canon::canonical;
+use crate::config::{AgentCfg, Approve, Config, FunctionCfg, SandboxCfg, SandboxFs, Toolset};
+use crate::mcp::Mcp;
+use crate::provider::ToolDef;
+use crate::script::run_cmd;
+use anyhow::{Result, bail};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
+
+const SHELL_TIMEOUT_SECS: u64 = 120;
+
+/// Tool names every agent may get from `post`, `read_entry`, or a built-in toolset; a function sharing one of
+/// these names collides with it as soon as both land on the same agent.
+pub const BUILTIN_TOOL_NAMES: [&str; 6] = ["post", "read_entry", "think", "read_file", "write_file", "shell"];
+
+#[derive(Debug, Clone)]
+enum ToolImpl {
+    Think,
+    ReadFile,
+    WriteFile(Approve),
+    Shell(Approve),
+    Function(FunctionCfg),
+    Mcp { slot: usize, approve: Approve },
+}
+
+impl ToolImpl {
+    fn approve(&self) -> Approve {
+        match self {
+            ToolImpl::Think | ToolImpl::ReadFile => Approve::Auto,
+            ToolImpl::WriteFile(a) | ToolImpl::Shell(a) | ToolImpl::Mcp { approve: a, .. } => *a,
+            ToolImpl::Function(f) => f.approve,
+        }
+    }
+}
+
+/// One MCP toolset already listed: its slot, approval policy and tools.
+pub struct ListedMcp {
+    pub slot: usize,
+    pub approve: Approve,
+    pub tools: Vec<ToolDef>,
+}
+
+#[derive(Debug, Default)]
+pub struct AgentTools {
+    pub defs: Vec<ToolDef>,
+    impls: BTreeMap<String, ToolImpl>,
+    sandbox: SandboxCfg,
+}
+
+pub fn post_def(writes: &[String]) -> ToolDef {
+    ToolDef {
+        name: "post".into(),
+        description: format!(
+            "Add an entry to the shared board. `kind` must be one of: {}. `data` must have exactly that kind's fields.",
+            writes.join(", ")
+        ),
+        schema: json!({
+            "type": "object",
+            "properties": {"kind": {"type": "string", "enum": writes}, "data": {"type": "object"}},
+            "required": ["kind", "data"],
+        }),
+    }
+}
+
+pub fn read_entry_def() -> ToolDef {
+    ToolDef {
+        name: "read_entry".into(),
+        description: "Read one board entry by its entry number `n`.".into(),
+        schema: json!({
+            "type": "object",
+            "properties": {"n": {"type": "integer"}},
+            "required": ["n"],
+        }),
+    }
+}
+
+fn def(name: &str, description: &str, fields: Value) -> ToolDef {
+    let fields: Fields = serde_json::from_value(fields).expect("built-in tool fields");
+    ToolDef { name: name.into(), description: description.into(), schema: schema_for(&fields) }
+}
+
+/// Tool list for one model agent: `post`, optional `read_entry`, then toolsets in config order, then functions.
+pub fn build(cfg: &Config, agent: &AgentCfg, mcp: &[ListedMcp]) -> Result<AgentTools> {
+    let mut t = AgentTools { sandbox: cfg.sandbox_for(agent).clone(), ..Default::default() };
+    t.add(post_def(&agent.writes), None)?;
+    if agent.view.is_some() {
+        t.add(read_entry_def(), None)?;
+    }
+    let mut listed = mcp.iter();
+    for ts in &agent.toolsets {
+        match ts {
+            Toolset::Think => t.add(
+                def("think", "Think step by step. Returns ok.", json!({"thought": "string"})),
+                Some(ToolImpl::Think),
+            )?,
+            Toolset::Fs { approve } => {
+                t.add(def("read_file", "Read a text file inside the project.", json!({"path": "string"})), Some(ToolImpl::ReadFile))?;
+                t.add(
+                    def("write_file", "Write a text file inside the project.", json!({"path": "string", "content": "string"})),
+                    Some(ToolImpl::WriteFile(*approve)),
+                )?;
+            }
+            Toolset::Shell { approve } => t.add(
+                def("shell", "Run a shell command in the project directory.", json!({"command": "string"})),
+                Some(ToolImpl::Shell(*approve)),
+            )?,
+            Toolset::Mcp { .. } => {
+                let Some(server) = listed.next() else { bail!("MCP toolset was not listed") };
+                for d in &server.tools {
+                    t.add(d.clone(), Some(ToolImpl::Mcp { slot: server.slot, approve: server.approve }))?;
+                }
+            }
+        }
+    }
+    for name in &agent.functions {
+        let f = &cfg.functions[name];
+        t.add(
+            ToolDef { name: name.clone(), description: f.description.clone(), schema: schema_for(&f.input) },
+            Some(ToolImpl::Function(f.clone())),
+        )?;
+    }
+    Ok(t)
+}
+
+impl AgentTools {
+    fn add(&mut self, d: ToolDef, imp: Option<ToolImpl>) -> Result<()> {
+        if self.defs.iter().any(|x| x.name == d.name) {
+            bail!("duplicate tool name `{}`", d.name);
+        }
+        if let Some(i) = imp {
+            self.impls.insert(d.name.clone(), i);
+        }
+        self.defs.push(d);
+        Ok(())
+    }
+
+    /// Runs a tool after its approval check. Returns `{output, is_error, approved_by}`.
+    pub async fn exec(&self, mcp: &Mcp, base: &Path, name: &str, args: &Value) -> Result<Value> {
+        let Some(imp) = self.impls.get(name) else {
+            return Ok(result(format!("unknown tool `{name}`"), true, "none"));
+        };
+        if args.get("_invalid_json").is_some() {
+            return Ok(result("arguments were not valid JSON".into(), true, "none"));
+        }
+        let approved_by = match imp.approve() {
+            Approve::Deny => return Ok(result("denied by policy".into(), true, "policy")),
+            Approve::Auto => "policy",
+            Approve::Ask => {
+                if !ask_user(name, args).await {
+                    return Ok(result("denied by user".into(), true, "user"));
+                }
+                "user"
+            }
+        };
+        let s = |k: &str| args[k].as_str().unwrap_or_default().to_string();
+        let (output, is_error) = match imp {
+            ToolImpl::Think => ("ok".to_string(), false),
+            ToolImpl::ReadFile => match scoped(base, &s("path")) {
+                Err(e) => (e, true),
+                Ok(p) => match read_text(&p).await {
+                    Ok(text) => (text, false),
+                    Err(e) => (format!("read failed: {e}"), true),
+                },
+            },
+            ToolImpl::WriteFile(_) if self.sandbox.fs == SandboxFs::ReadOnly => {
+                ("denied by sandbox (fs: read-only)".into(), true)
+            }
+            ToolImpl::WriteFile(_) => match scoped(base, &s("path")) {
+                Err(e) => (e, true),
+                Ok(p) if crate::sandbox::is_run_log(&p) => ("denied: the run log is not writable by agents".into(), true),
+                Ok(p) => {
+                    if let Some(dir) = p.parent() {
+                        let _ = tokio::fs::create_dir_all(dir).await;
+                    }
+                    match tokio::fs::write(&p, s("content")).await {
+                        Ok(()) => ("written".to_string(), false),
+                        Err(e) => (format!("write failed: {e}"), true),
+                    }
+                }
+            },
+            ToolImpl::Shell(_) => {
+                run_cmd(&["sh".to_string(), "-c".to_string(), s("command")], base, None, SHELL_TIMEOUT_SECS, &self.sandbox).await
+            }
+            ToolImpl::Function(f) => run_cmd(&f.run, base, Some(canonical(args)), f.timeout_secs, &self.sandbox).await,
+            ToolImpl::Mcp { slot, .. } => mcp.call(*slot, name, args).await.unwrap_or_else(|e| (format!("{e:#}"), true)),
+        };
+        Ok(result(output, is_error, approved_by))
+    }
+}
+
+fn result(output: String, is_error: bool, approved_by: &str) -> Value {
+    json!({"output": output, "is_error": is_error, "approved_by": approved_by})
+}
+
+/// Reads a regular file, at most `OUTPUT_CAP` bytes. A FIFO or device would hang the run, and a huge file would flood
+/// the context and the event log.
+async fn read_text(p: &Path) -> std::io::Result<String> {
+    use tokio::io::AsyncReadExt;
+    if !tokio::fs::metadata(p).await?.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    let cap = crate::script::OUTPUT_CAP;
+    let mut buf = Vec::new();
+    tokio::fs::File::open(p).await?.take(cap as u64 + 1).read_to_end(&mut buf).await?;
+    let truncated = buf.len() > cap;
+    buf.truncate(cap);
+    let mut text = String::from_utf8(buf).or_else(|e| {
+        if truncated { Ok(String::from_utf8_lossy(e.as_bytes()).into_owned()) } else { Err(std::io::Error::other("not valid UTF-8")) }
+    })?;
+    if truncated {
+        text.push_str(&format!("\n[truncated to {cap} bytes]"));
+    }
+    Ok(text)
+}
+
+/// Relative paths inside `base` only; rejects `..`, absolute paths and symlinks escaping `base`.
+pub fn scoped(base: &Path, rel: &str) -> Result<PathBuf, String> {
+    let p = Path::new(rel);
+    if rel.is_empty()
+        || p.is_absolute()
+        || p.components().any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+    {
+        return Err(format!("path `{rel}` must be relative and stay inside the project"));
+    }
+    let root = base.canonicalize().map_err(|e| format!("cannot resolve project directory: {e}"))?;
+    let target = root.join(p);
+    let mut cur = target.as_path();
+    loop {
+        if std::fs::symlink_metadata(cur).is_ok() {
+            let resolved = cur
+                .canonicalize()
+                .map_err(|_| format!("path `{rel}` must be relative and stay inside the project"))?;
+            if !resolved.starts_with(&root) {
+                return Err(format!("path `{rel}` escapes the project via symlink"));
+            }
+            let tail = target.strip_prefix(cur).expect("cur is an ancestor of target");
+            return Ok(if tail.as_os_str().is_empty() { resolved } else { resolved.join(tail) });
+        }
+        cur = cur.parent().ok_or_else(|| format!("path `{rel}` must be relative and stay inside the project"))?;
+    }
+}
+
+/// `ask` policy: prompt on stderr, read y/N from stdin. No terminal means deny.
+async fn ask_user(name: &str, args: &Value) -> bool {
+    use std::io::{BufRead, IsTerminal, Write};
+    if !std::io::stdin().is_terminal() {
+        return false;
+    }
+    let prompt = format!("allow `{name}` {}? [y/N] ", canonical(args));
+    tokio::task::spawn_blocking(move || {
+        eprint!("{prompt}");
+        let _ = std::io::stderr().flush();
+        let mut line = String::new();
+        let _ = std::io::stdin().lock().read_line(&mut line);
+        matches!(line.trim(), "y" | "Y" | "yes")
+    })
+    .await
+    .unwrap_or(false)
+}
+
+#[cfg(test)]
+#[path = "tests/tools.rs"]
+mod tests;
