@@ -128,8 +128,8 @@ fn before_run(cfg: &config::Config, allow_exposed_log: bool) -> Result<()> {
     for (name, agent) in cfg.agents.iter().filter(|(_, a)| shell(a)) {
         if cfg!(target_os = "linux") && sandbox::run_log_exposed(&cfg.base_dir, cfg.sandbox_for(agent)) {
             let msg = format!(
-                "agent `{name}` has a shell tool and the run log is in a directory its sandbox can write, which Linux cannot protect; \
-                 point `--db` at a path outside the project and temp directories (the default does), or pass `--allow-exposed-log`"
+                "agent `{name}` has a shell tool and the run log or its head-hash anchors are in a directory its sandbox can write, which Linux cannot protect; \
+                 point `--db` and `--state-dir` at paths outside the project and temp directories (the defaults are), or pass `--allow-exposed-log`"
             );
             if !allow_exposed_log {
                 anyhow::bail!("{msg}");
@@ -161,7 +161,7 @@ async fn real_main(cli: Cli) -> Result<ExitCode> {
             db
         }
     };
-    sandbox::protect_run_log(&db);
+    sandbox::protect_run_log(&db, state.as_deref());
     match cli.cmd {
         Cmd::Check { file } => {
             let (cfg, _) = config::load(&file)?;
@@ -261,8 +261,8 @@ async fn real_main(cli: Cli) -> Result<ExitCode> {
             Ok(if report.clean() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
         Cmd::Verify { run_id } => {
-            let anchored = state.as_deref().and_then(|s| state::anchored_head(s, &run_id));
-            let report = verify::verify_run(&Log::open(&db)?, &run_id, anchored.as_deref())?;
+            let anchored = state.as_deref().map(|s| state::anchored_heads(s, &run_id)).unwrap_or_default();
+            let report = verify::verify_run(&Log::open(&db)?, &run_id, &anchored)?;
             println!("run {run_id}: {} events, head {}", report.events, report.head.as_deref().unwrap_or("-"));
             for p in report.problems.iter().take(20) {
                 println!("  {p}");

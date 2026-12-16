@@ -32,21 +32,29 @@ pub fn default_db(state: Option<&Path>, cwd: &Path) -> PathBuf {
     state.join(format!("{}-{}.db", name.trim_start_matches('.'), &hash[..8]))
 }
 
+/// The anchor file inside `state`.
+pub fn anchors_path(state: &Path) -> PathBuf {
+    state.join(ANCHORS)
+}
+
 /// Appends `run_id head` to the anchor file. It is a copy of a finished run's head hash kept where agents cannot
 /// write, so a log that was rewritten consistently (every hash recomputed) no longer matches it.
 pub fn record_anchor(state: &Path, run_id: &str, head: &str) -> std::io::Result<()> {
     std::fs::create_dir_all(state)?;
-    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(state.join(ANCHORS))?;
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(anchors_path(state))?;
     writeln!(file, "{run_id} {head} {}", crate::log::now_ms())
 }
 
-/// The anchored head hash of `run_id`, if one was recorded. The last entry wins.
-pub fn anchored_head(state: &Path, run_id: &str) -> Option<String> {
-    let text = std::fs::read_to_string(state.join(ANCHORS)).ok()?;
-    text.lines().rev().find_map(|line| match line.split_whitespace().collect::<Vec<_>>()[..] {
-        [id, head, ..] if id == run_id => Some(head.to_string()),
-        _ => None,
-    })
+/// Every head hash recorded for `run_id`, oldest first. A run is anchored once, so a second entry is not honest
+/// bookkeeping: `verify` treats entries that disagree with the log as a failure, whichever one is the forgery.
+pub fn anchored_heads(state: &Path, run_id: &str) -> Vec<String> {
+    let text = std::fs::read_to_string(anchors_path(state)).unwrap_or_default();
+    text.lines()
+        .filter_map(|line| match line.split_whitespace().collect::<Vec<_>>()[..] {
+            [id, head, ..] if id == run_id => Some(head.to_string()),
+            _ => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]

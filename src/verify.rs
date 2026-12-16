@@ -52,16 +52,16 @@ pub fn chain_problems(events: &[Event], recorded_head: Option<&str>) -> Vec<Stri
     problems
 }
 
-/// Verifies `run_id` in `log`. `anchored` is the head hash recorded outside the log, if there is one.
-pub fn verify_run(log: &Log, run_id: &str, anchored: Option<&str>) -> Result<Report> {
+/// Verifies `run_id` in `log`. `anchored` holds the head hashes recorded outside the log for it (normally one).
+pub fn verify_run(log: &Log, run_id: &str, anchored: &[String]) -> Result<Report> {
     let (info, _) = log.run(run_id)?.ok_or_else(|| anyhow!("no run `{run_id}`"))?;
     let events = log.events(run_id, 0)?;
     let problems = chain_problems(&events, info.head.as_deref());
     let head = events.last().map(|e| e.id.clone());
-    let anchor = match (anchored, &head) {
-        (None, _) => Anchor::Missing,
-        (Some(a), Some(h)) if a == h => Anchor::Matches,
-        (Some(a), _) => Anchor::Differs(a.to_string()),
+    let anchor = match anchored.iter().find(|a| Some(*a) != head.as_ref()) {
+        _ if anchored.is_empty() => Anchor::Missing,
+        None => Anchor::Matches,
+        Some(other) => Anchor::Differs(other.clone()),
     };
     Ok(Report { events: events.len(), head, problems, anchor })
 }

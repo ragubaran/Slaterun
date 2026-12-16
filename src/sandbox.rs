@@ -19,8 +19,9 @@ use tokio::process::Command;
 /// The run log (`--db` plus its `-wal` and `-shm` files), which agents must not be able to rewrite.
 static RUN_LOG: OnceLock<Vec<PathBuf>> = OnceLock::new();
 
-/// Registers the run log as off-limits to sandboxed commands (Seatbelt deny rule) and to `write_file`.
-pub fn protect_run_log(db: &Path) {
+/// Registers the run log, and the anchor file in `state` if there is one, as off-limits to sandboxed commands
+/// (Seatbelt deny rule) and to `write_file`.
+pub fn protect_run_log(db: &Path, state: Option<&Path>) {
     let abs = if db.is_absolute() { db.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(db) };
     let (Some(parent), Some(name)) = (abs.parent(), abs.file_name()) else { return };
     let base = parent.canonicalize().unwrap_or_else(|_| parent.to_path_buf()).join(name);
@@ -29,6 +30,10 @@ pub fn protect_run_log(db: &Path) {
         let mut p = base.clone().into_os_string();
         p.push(suffix);
         paths.push(p.into());
+    }
+    if let Some(state) = state {
+        let state = state.canonicalize().unwrap_or_else(|_| state.to_path_buf());
+        paths.push(crate::state::anchors_path(&state));
     }
     let _ = RUN_LOG.set(paths);
 }
@@ -55,7 +60,7 @@ pub fn is_run_log_file(f: &std::fs::File) -> bool {
 /// True when the run log sits inside a directory that `sb` lets sandboxed commands write. On Linux, Landlock
 /// cannot carve a file out of a writable directory, so a `shell` tool could rewrite the log there.
 pub fn run_log_exposed(cwd: &Path, sb: &SandboxCfg) -> bool {
-    RUN_LOG.get().and_then(|v| v.first()).is_some_and(|log| log_exposed_at(log, cwd, sb))
+    RUN_LOG.get().is_some_and(|paths| paths.iter().any(|p| log_exposed_at(p, cwd, sb)))
 }
 
 /// Whether a log at `log` is somewhere a sandboxed command can write: anywhere with `fs: off`, otherwise under one

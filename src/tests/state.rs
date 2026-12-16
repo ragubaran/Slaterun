@@ -26,14 +26,14 @@ fn default_db_falls_back_to_the_working_directory_without_a_state_dir() {
 }
 
 #[test]
-fn anchors_are_appended_and_the_last_entry_for_a_run_wins() {
+fn anchors_are_appended_and_every_entry_for_a_run_is_returned() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("nested/slaterun");
-    assert_eq!(anchored_head(&state, "r1"), None, "no file yet");
+    assert!(anchored_heads(&state, "r1").is_empty(), "no file yet");
     record_anchor(&state, "r1", "aaa").unwrap();
     record_anchor(&state, "r2", "bbb").unwrap();
     record_anchor(&state, "r1", "ccc").unwrap();
-    assert_eq!(anchored_head(&state, "r1").as_deref(), Some("ccc"));
-    assert_eq!(anchored_head(&state, "r2").as_deref(), Some("bbb"));
-    assert_eq!(anchored_head(&state, "r3"), None);
+    assert_eq!(anchored_heads(&state, "r1"), ["aaa", "ccc"], "every entry, oldest first");
+    assert_eq!(anchored_heads(&state, "r2"), ["bbb"]);
+    assert!(anchored_heads(&state, "r3").is_empty());
 }
