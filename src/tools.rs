@@ -288,8 +288,13 @@ fn write_beneath(root: &Path, rel: &Path, content: &[u8]) -> std::io::Result<()>
             other => other?,
         };
     }
-    // No O_TRUNC yet: opening must not destroy the run log before it has been recognised.
-    let mut file = std::fs::File::from(open(dir.as_raw_fd(), file_name, libc::O_WRONLY | libc::O_CREAT, 0o666)?);
+    // No O_TRUNC yet: opening must not destroy the run log before it has been recognised. O_NONBLOCK stops a FIFO
+    // from hanging the run on open; only regular files are written.
+    let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_NONBLOCK;
+    let mut file = std::fs::File::from(open(dir.as_raw_fd(), file_name, flags, 0o666)?);
+    if !file.metadata()?.is_file() {
+        return Err(Error::new(ErrorKind::InvalidInput, "not a regular file"));
+    }
     if crate::sandbox::is_run_log_file(&file) {
         return Err(Error::new(ErrorKind::PermissionDenied, "the run log is not writable by agents"));
     }

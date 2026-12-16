@@ -91,6 +91,10 @@ fn write_beneath_never_follows_a_symlink() {
     symlink(outside.path().join("secret.txt"), root.join("link.txt")).unwrap();
     assert!(write_beneath(&root, Path::new("link.txt"), b"x").is_err());
     assert!(write_beneath(&root, Path::new("../escape.txt"), b"x").is_err());
+    // A FIFO has no reader, so opening it for writing would block the run forever; it is refused at once.
+    let fifo = std::ffi::CString::new(root.join("pipe").as_os_str().as_encoded_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    assert!(write_beneath(&root, Path::new("pipe"), b"x").is_err());
     assert!(!outside.path().join("pwn.txt").exists());
     assert_eq!(std::fs::read_to_string(outside.path().join("secret.txt")).unwrap(), "keep");
 }

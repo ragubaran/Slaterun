@@ -234,3 +234,17 @@ fn seatbelt_blocks_moving_the_directory_that_holds_the_run_log() {
     assert_eq!(std::fs::read_to_string(&log).unwrap(), "log");
     assert!(!root.join("moved").exists());
 }
+
+/// A hard link is a second name for the same inode, so linking an outside file into the workspace would let
+/// `write_file` (which runs outside the sandbox) modify it. The sandbox must refuse to create such a link.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn sandboxed_commands_cannot_hard_link_outside_files_into_the_workspace() {
+    if !Path::new("/etc/hosts").exists() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let script = "ln /etc/hosts alias.txt 2>/dev/null; if [ -e alias.txt ]; then echo linked; else echo refused; fi";
+    let (out, _) = run_cmd(&sh(script), dir.path(), None, 5, &SandboxCfg::default()).await;
+    assert_eq!(out.trim(), "refused", "an outside file was hard-linked into the workspace");
+}
