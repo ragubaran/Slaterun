@@ -203,7 +203,7 @@ Repeated requests are handled at four layers. Each needs its own rule, because a
 - Projections are append-only. When one passes its size limit, the oldest entries collapse, in whole blocks, into a one-line index (compaction). Pinned kinds never collapse, and a `read_entry` tool returns any collapsed entry in full. The cached prefix then breaks once per block, instead of on every step as a sliding "latest N" window would cause.
 - Compaction offloads; it does not summarize. A summary written by a model costs an extra call, differs on every run, and drops details a later step may need.
 - Anthropic: one explicit `cache_control` breakpoint at the end of the static part, plus automatic caching for the growing tail. Use the 5-minute TTL by default, since agent steps usually start well under 5 minutes apart. Use 1-hour only for agents that wake rarely.
-- OpenAI and Fireworks cache automatically. Send `prompt_cache_key` = agent name, so related requests reach the same replica. It contains no run ID, which keeps replays byte-identical and lets runs share caches.
+- OpenAI caches automatically. Send `prompt_cache_key` = agent name, so related requests reach the same replica. It contains no run ID, which keeps replays byte-identical and lets runs share caches.
 
 **Traps specific to the board design:**
 - **Parallel wakes.** A cache entry becomes readable only after the first response starts streaming. Several wakes of the same agent started together all pay full price. The scheduler holds back the extra wakes until the first one's first token arrives.
@@ -226,7 +226,6 @@ Repeated requests are handled at four layers. Each needs its own rule, because a
 **Provider reference** (checked 2026-10-12):
 - **Anthropic:** writes cost 1.25× (5 min) or 2× (1 h). Reads cost 0.1× base input (0.05× on Opus 5.5, 0.025× on Fable 5.1). Minimum prefix is 512–4096 tokens depending on the model. Up to 4 breakpoints. Caches are isolated per workspace.
 - **OpenAI:** automatic from 1024 tokens, in 128-token steps. `prompt_cache_key` for routing, and `prompt_cache_retention: "24h"` for extended retention. The discount varies by model and was not confirmed on an official page in this check.
-- **Fireworks:** automatic, about 50% off cached input by default (varies by model). `prompt_cache_key` or `x-session-affinity` for routing.
 
 ## Differentiators
 Each one was checked against the frameworks and tools under Landscape.
@@ -244,50 +243,7 @@ Each one was checked against the frameworks and tools under Landscape.
 11. **Runs become training data.** Export recorded runs as SFT JSONL (OpenAI chat format with tool calls). A fork and its original, once judged by a user or a test, form a chosen/rejected pair for DPO. An optional export to Eval Protocol `EvaluationRow` JSONL (MIT) feeds open RL trainers such as TRL and Unsloth. Debugging a run and collecting data become the same act.
 12. **Recorded extensions in any language.** Functions, scripts and processors use JSON over stdin/stdout. Every edit they make is an event with a before and after, it can be replayed or re-run on a fork, and it can never remove a trust label. Mastra processors and LangChain middleware run in-process, in one language, and are not replayable.
 
-Everything exports as OTel GenAI spans (version pinned) for teams already on Langfuse, Phoenix or LangSmith. An agent waking maps to `invoke_agent`, a tool call to `execute_tool`, and a board write to a custom span whose parent is the entry that triggered it.
-
-## LangSmith: what to match and what to beat
-LangSmith is the reference product. As of 2026-10 it offers Observability, Evaluation, Studio, Deployment, Fleet (no-code builder), Polly / Insights / Engine (AI over traces) and an LLM Gateway with spend policies.
-
-- **Match:** the loop from trace to dataset to experiment to comparison (our trace-to-test plus run diff, with a pairwise compare view). Spend enforcement that blocks before the call and is visible in the trace.
-- **Beat:**
-  - Local and open source. LangSmith is closed, and self-host is Enterprise-only with a license beacon.
-  - No retention cliff. LangSmith keeps base traces 14 days.
-  - No per-trace bill.
-  - Deterministic replay and fork, plus rules that act on the run. LangSmith's analysis is an AI reading traces after the fact.
-- **Later, optional:** "ask this trace" using a local model through the same provider layer.
-
-## Fireworks AI: what to use
-Fireworks is an inference and fine-tuning provider, not an agent or tracing product. Checked 2026-10-12.
-
-**Adopt in v1**
-- **Provider preset** over the existing OpenAI- and Anthropic-compatible paths, so no new client is needed.
-  - Send `context_length_exceeded_behavior=error` so `max_tokens` is never silently cut.
-  - Estimate tokens locally, because `count_tokens` returns 404 on the Anthropic path.
-- **Cache-aware cost for every provider.**
-  - Read `usage.prompt_tokens_details.cached_tokens` on the OpenAI path and `cache_read_input_tokens` on the Anthropic path. On the Anthropic path `input_tokens` excludes cached tokens.
-  - The price table gets a cached-input price per model.
-- **`prompt_cache_key`** set to the agent name, so repeated steps from one agent hit the same cache replica.
-- **`response_format: json_schema`** built from each board kind's schema, on any OpenAI-compatible provider that supports it.
-  - Rust still validates every board write. Fireworks treats `pattern` as best-effort, has no external `$ref`, and disables reasoning output in this mode.
-- **Model IDs and prices in user-editable config.**
-  - Fireworks removed serverless models in three waves in 2026 and raised prices on 2026-10-01.
-  - A 404 from a removed model goes to the budget's fallback path, the same as `downgrade`.
-- **Fireworks-only response fields** (`perf_metrics`, `raw_output`) are kept as opaque JSON on the event, with no typed dependency.
-
-**Later**
-- Training-data export (differentiator 11).
-- Recording per-token logprobs and token IDs when a provider returns them, for RL users.
-- BNF `grammar` constrained decoding, if JSON Schema proves too weak.
-
-**Skip**
-- **Eval Protocol as the `slaterun test` format.** It is Python/pytest and single-conversation, and its remote rollouts depend on Fireworks' hosted tracing. Export to it instead.
-- **Batch API.** Replay already makes zero calls, and multi-turn agents don't fit 12–72 hour batches.
-- **Managed RFT** (paused 2026-10-01) **and the Python Training API.** Out of scope.
-- **FireRouter.** It chooses the model each turn opaquely, which breaks budget downgrade control and cost attribution.
-- **Nexus spend caps.** Server-side and Fireworks-only; escrow budgets already cover this.
-
-Lock-in stays low as long as requests use only the OpenAI and Anthropic shapes. Everything checked is MIT or Apache-2.0.
+Everything exports as OTel GenAI spans (version pinned) for teams already on Langfuse or Phoenix. An agent waking maps to `invoke_agent`, a tool call to `execute_tool`, and a board write to a custom span whose parent is the entry that triggered it.
 
 ## No Docker
 Docker Desktop is proprietary and paid for organisations with 250+ staff or $10M+ revenue. Docker Engine runs natively only on Linux. slaterun depends on neither; every replacement is OSI-licensed.
@@ -419,7 +375,7 @@ Status as of 2026-12-15. Items marked **shipped** are on `main`; the rest are pl
 
 **v0, easy mode: shipped 2026-10-29**
 1. YAML agents and board kinds (`on: kind` or `on: {kind, min}`), sequential scheduler, `slaterun check`, `run`, `replay`, `runs`, `show`.
-2. OpenAI-compatible and Anthropic providers via raw JSON passthrough. Works with Ollama, llama.cpp and Fireworks.
+2. OpenAI-compatible and Anthropic providers via raw JSON passthrough. Works with Ollama and llama.cpp.
 3. Built-in tools (`shell`, `read_file`, `write_file`, `think`) and an MCP client (stdio via `rmcp`; streamable HTTP is planned), with approvals (ask / auto / deny). A built-in `todo` tool was dropped: users declare a `task` kind, and the board already is the task file.
 4. Event log (BLAKE3, single parent) and effect log in SQLite.
 5. Exact replay.
@@ -481,14 +437,14 @@ Six features came from a 2026-11-06 review of [Agent Framework vs. Agent Harness
 - A hosted SaaS or a multi-tenant control plane.
 - A visual drag-and-drop builder. Flowise's shutdown is the cautionary tale.
 - An eval-research platform. We ship regression tests from traces, not a metric zoo.
-- Replacing Langfuse or LangSmith for teams that have them. We export to them.
+- Replacing Langfuse for teams that have it. We export to it.
 
 ## Success measures
 - **Install to first trace:** one binary, one YAML file, under 5 minutes, no account.
 - **Replay fidelity:** a replayed run reaches the same root hash with zero outbound calls.
 - **Budget safety:** no run exceeds its dollar budget, given correct prices. Each call reserves the uncached price plus `max_tokens` before it starts.
 - **Cost accuracy:** recorded cost is within 2% of the provider's bill, cached tokens included.
-- **Cache hit rate:** in a steady agent loop on Anthropic, OpenAI or Fireworks, at least 80% of input tokens are served from the provider cache.
+- **Cache hit rate:** in a steady agent loop on Anthropic or OpenAI, at least 80% of input tokens are served from the provider cache.
 - **Overhead:** the recorder adds under 5% wall time and under 50 MB RSS to a typical run.
 - **Adoption signal:** users write `slaterun test` fixtures from real runs and keep them in CI.
 
