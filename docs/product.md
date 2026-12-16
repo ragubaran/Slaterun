@@ -405,7 +405,7 @@ Exit test: the v0 use cases run end to end, and a single-agent baseline comparis
 **Later:** harness participants such as Claude Code (F6, after a spike), a fresh wake on context pressure once a real run needs it (F5), Lua and WASM script runtimes, training-data export (SFT JSONL, DPO pairs from forks, Eval Protocol rows), logprob recording, contract-net bidding scheduler, semantic loop detection, Lua or CEL predicates, TUI, `oci://` sharing, RAG, Gemini and Bedrock, "ask this trace" with a local model, Windows-native sandbox, multi-node with hybrid logical clocks.
 
 ## Status and roadmap
-Six features came from a 2026-11-06 review of [Agent Framework vs. Agent Harness](https://blog.dailydoseofds.com/p/agent-framework-vs-agent-harness) (Daily Dose of Data Science). The article's lessons are about long tasks: keep progress in separate, inspectable artifacts instead of one summary; let a deterministic outer workflow hold authority over an inner agent; and test agents by interrupting and resuming them. The board and log already follow the first lesson, so these features cover the rest.
+Six features came from a 2026-11-06 review of how agents behave on long tasks. The lessons are: keep progress in separate, inspectable artifacts instead of one summary; let a deterministic outer workflow hold authority over an inner agent; and test agents by interrupting and resuming them. The board and log already follow the first lesson, so these features cover the rest.
 
 | ID | Feature | What it does | Status |
 |---|---|---|---|
