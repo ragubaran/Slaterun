@@ -402,7 +402,7 @@ Exit test: the v0 use cases run end to end, and a single-agent baseline comparis
 
 **Release.** CI (clippy, tests on Linux and macOS, release build, `cargo deny`) runs on pull requests. A `v*` tag builds Linux and macOS tarballs for x86_64 and arm64 with `SHA256SUMS`, and `scripts/install.sh` installs them. Nothing is tagged or on crates.io yet; the alpha notes (v0.1.0-alpha.1) are in `RELEASE_NOTES.md`.
 
-**Later:** harness participants such as Claude Code (F6, after a spike), a fresh wake on context pressure once a real run needs it (F5), Lua and WASM script runtimes, training-data export (SFT JSONL, DPO pairs from forks, Eval Protocol rows), logprob recording, contract-net bidding scheduler, semantic loop detection, Lua or CEL predicates, TUI, `oci://` sharing, RAG, Gemini and Bedrock, "ask this trace" with a local model, Windows-native sandbox, multi-node with hybrid logical clocks.
+**Later:** harness participants such as Claude Code (F6, after a spike), a fresh wake on context pressure once a real run needs it (F5), Lua and WASM script runtimes, training-data export (SFT JSONL, DPO pairs from forks, Eval Protocol rows), logprob recording, contract-net bidding scheduler, semantic loop detection, Lua or CEL predicates, TUI, `oci://` sharing, "ask this trace" with a local model, Windows-native sandbox, multi-node with hybrid logical clocks.
 
 ## Status and roadmap
 Six features came from a 2026-11-06 review of how agents behave on long tasks. The lessons are: keep progress in separate, inspectable artifacts instead of one summary; let a deterministic outer workflow hold authority over an inner agent; and test agents by interrupting and resuming them. The board and log already follow the first lesson, so these features cover the rest.
@@ -431,6 +431,7 @@ Six features came from a 2026-11-06 review of how agents behave on long tasks. T
 - A model judge for completion. A model checking a model brings back the problem F1 solves; the gate stays deterministic, though a model reviewer can sit in front of it.
 - Narrative summaries of chats or of the board. F2 and F5 replace them.
 - Idempotency keys for `resume`. A crash between an effect running and being recorded re-runs that effect; the release notes say so.
+- RAG and vector stores, which are outside the runtime's scope, and native Gemini and Bedrock providers. An OpenAI-compatible `base_url` already reaches Gemini's compatible endpoint, OpenRouter, vLLM and LiteLLM. A native provider is added only if users ask.
 
 ## Non-goals
 - Chains and graph editors: no `next:` edges, no DAG files.
