@@ -58,6 +58,54 @@ fn linux_apply_landlock_and_seccomp_in_subprocess() {
     assert!(denied_file.is_err(), "Landlock should block writing to /etc");
     let sock = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
     assert!(sock < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EACCES));
+    // io_uring can open sockets without calling socket(2), so its setup call is refused too (number 425 on both arches).
+    let rc = unsafe { libc::syscall(425 as libc::c_long, 1u32, std::ptr::null_mut::<u8>()) };
+    assert!(rc < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EACCES), "io_uring_setup must be refused");
+}
+
+/// Runs the `net: deny` program over a synthetic `seccomp_data` (syscall number, arch, first argument). It uses the
+/// four opcodes the program uses: load word, jump if equal, jump if bits set, return.
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+fn seccomp_verdict(arch: u32, nr: u32, arg0: u32) -> u32 {
+    let filter = linux::net_deny_filter();
+    let data = |offset: u32| match offset {
+        0 => nr,
+        4 => arch,
+        16 => arg0,
+        o => panic!("unexpected load at offset {o}"),
+    };
+    let (mut acc, mut pc) = (0u32, 0usize);
+    loop {
+        let i = &filter[pc];
+        pc += 1;
+        match i.code {
+            0x20 => acc = data(i.k),
+            0x15 => pc += usize::from(if acc == i.k { i.jt } else { i.jf }),
+            0x45 => pc += usize::from(if acc & i.k != 0 { i.jt } else { i.jf }),
+            0x06 => return i.k,
+            c => panic!("unexpected opcode {c:#x}"),
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[test]
+fn seccomp_net_filter_refuses_sockets_io_uring_and_other_abis() {
+    use linux::{ALLOW, DENY, EXPECTED_ARCH};
+    let socket = libc::SYS_socket as u32;
+    let read = libc::SYS_read as u32;
+    assert_eq!(seccomp_verdict(EXPECTED_ARCH, socket, libc::AF_INET as u32), DENY);
+    assert_eq!(seccomp_verdict(EXPECTED_ARCH, socket, libc::AF_INET6 as u32), DENY);
+    assert_eq!(seccomp_verdict(EXPECTED_ARCH, socket, libc::AF_UNIX as u32), ALLOW);
+    assert_eq!(seccomp_verdict(EXPECTED_ARCH, read, libc::AF_INET as u32), ALLOW, "only socket looks at args[0]");
+    assert_eq!(seccomp_verdict(EXPECTED_ARCH, 425, 0), DENY, "io_uring_setup");
+    // Another ABI has its own syscall numbers, so none of the checks above would match: refuse it whole.
+    for arch in [0x4000_0003u32 /* i386 */, 0x4000_0028 /* arm */] {
+        assert_eq!(seccomp_verdict(arch, read, 0), DENY, "{arch:#x}");
+        assert_eq!(seccomp_verdict(arch, 102, 1), DENY, "{arch:#x} socketcall");
+    }
+    #[cfg(target_arch = "x86_64")]
+    assert_eq!(seccomp_verdict(EXPECTED_ARCH, 0x4000_0000 | socket, libc::AF_INET as u32), DENY, "x32 socket");
 }
 
 #[tokio::test]
@@ -152,4 +200,51 @@ fn seatbelt_denies_writes_to_the_run_log_after_the_allow_rules() {
     let allow = profile.find("(allow file-write* (subpath").expect("workspace allow rule");
     let deny = profile.find(&format!("(deny file-write* (literal {}))", sbpl_quote(&log).unwrap())).expect("run log deny rule");
     assert!(deny > allow, "later rules win in Seatbelt, so the deny must come last:\n{profile}");
+}
+
+#[test]
+fn seatbelt_refuses_to_rename_the_directories_that_hold_the_run_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = PathBuf::from("/work/runs/slaterun.db");
+    let profile = seatbelt_profile_for(dir.path(), &SandboxCfg::default(), &[log]).unwrap();
+    for d in ["/work/runs", "/work"] {
+        assert!(profile.contains(&format!("(deny file-write-unlink (literal \"{d}\"))")), "{d}:\n{profile}");
+    }
+    assert!(!profile.contains("(literal \"/\")"), "the root cannot be renamed and must not be listed");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn seatbelt_blocks_moving_the_directory_that_holds_the_run_log() {
+    let ws = tempfile::tempdir().unwrap();
+    let root = ws.path().canonicalize().unwrap();
+    std::fs::create_dir(root.join("runs")).unwrap();
+    let log = root.join("runs/slaterun.db");
+    std::fs::write(&log, "log").unwrap();
+    let profile = seatbelt_profile_for(&root, &SandboxCfg::default(), std::slice::from_ref(&log)).unwrap();
+    // Moving the directory would put the log at a path the literal deny rule does not match.
+    let script = "mv runs moved; echo forged >> moved/slaterun.db; echo forged >> runs/slaterun.db";
+    std::process::Command::new("/usr/bin/sandbox-exec")
+        .arg("-p")
+        .arg(&profile)
+        .args(["--", "sh", "-c", script])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "log");
+    assert!(!root.join("moved").exists());
+}
+
+/// A hard link is a second name for the same inode, so linking an outside file into the workspace would let
+/// `write_file` (which runs outside the sandbox) modify it. The sandbox must refuse to create such a link.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn sandboxed_commands_cannot_hard_link_outside_files_into_the_workspace() {
+    if !Path::new("/etc/hosts").exists() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let script = "ln /etc/hosts alias.txt 2>/dev/null; if [ -e alias.txt ]; then echo linked; else echo refused; fi";
+    let (out, _) = run_cmd(&sh(script), dir.path(), None, 5, &SandboxCfg::default()).await;
+    assert_eq!(out.trim(), "refused", "an outside file was hard-linked into the workspace");
 }

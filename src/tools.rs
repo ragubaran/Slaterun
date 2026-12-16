@@ -171,11 +171,16 @@ impl AgentTools {
                 Err(e) => (e, true),
                 Ok(p) if crate::sandbox::is_run_log(&p) => ("denied: the run log is not writable by agents".into(), true),
                 Ok(p) => {
-                    if let Some(dir) = p.parent() {
-                        let _ = tokio::fs::create_dir_all(dir).await;
-                    }
-                    match tokio::fs::write(&p, s("content")).await {
-                        Ok(()) => ("written".to_string(), false),
+                    let (base, content) = (base.to_path_buf(), s("content"));
+                    let wrote = tokio::task::spawn_blocking(move || {
+                        let root = base.canonicalize()?;
+                        let rel = p.strip_prefix(&root).map_err(std::io::Error::other)?;
+                        write_beneath(&root, rel, content.as_bytes())
+                    })
+                    .await;
+                    match wrote {
+                        Ok(Ok(())) => ("written".to_string(), false),
+                        Ok(Err(e)) => (format!("write failed: {e}"), true),
                         Err(e) => (format!("write failed: {e}"), true),
                     }
                 }
@@ -240,6 +245,61 @@ pub fn scoped(base: &Path, rel: &str) -> Result<PathBuf, String> {
         }
         cur = cur.parent().ok_or_else(|| format!("path `{rel}` must be relative and stay inside the project"))?;
     }
+}
+
+/// Writes `content` to `rel` under `root`, creating missing directories, without following a symlink at any step.
+/// `scoped` checks a path and the write happens later, so a symlink swapped in between (for example by a background
+/// process an earlier `shell` call left running) must not redirect the write outside `root`. Each component is opened
+/// relative to the directory above it with `O_NOFOLLOW`, and the opened file is checked against the run log before it
+/// is truncated.
+fn write_beneath(root: &Path, rel: &Path, content: &[u8]) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::io::{Error, ErrorKind, Write};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    let cstr = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(Error::other);
+    let open = |dir: libc::c_int, name: &CString, flags: libc::c_int, mode: libc::mode_t| {
+        let fd = unsafe { libc::openat(dir, name.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_CLOEXEC, mode as libc::c_uint) };
+        // SAFETY: `fd` was just returned by `openat` and nothing else owns it.
+        if fd < 0 { Err(Error::last_os_error()) } else { Ok(unsafe { OwnedFd::from_raw_fd(fd) }) }
+    };
+    let names = rel
+        .components()
+        .map(|c| match c {
+            Component::Normal(n) => cstr(Path::new(n)),
+            _ => Err(Error::new(ErrorKind::InvalidInput, "path must stay inside the project")),
+        })
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let (file_name, dirs) = names.split_last().ok_or_else(|| Error::new(ErrorKind::InvalidInput, "empty path"))?;
+    let mut dir = open(libc::AT_FDCWD, &cstr(root)?, libc::O_RDONLY | libc::O_DIRECTORY, 0)?;
+    for name in dirs {
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY;
+        dir = match open(dir.as_raw_fd(), name, flags, 0) {
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                if unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o777) } != 0 {
+                    let e = Error::last_os_error();
+                    if e.kind() != ErrorKind::AlreadyExists {
+                        return Err(e);
+                    }
+                }
+                open(dir.as_raw_fd(), name, flags, 0)?
+            }
+            other => other?,
+        };
+    }
+    // No O_TRUNC yet: opening must not destroy the run log before it has been recognised. O_NONBLOCK stops a FIFO
+    // from hanging the run on open; only regular files are written.
+    let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_NONBLOCK;
+    let mut file = std::fs::File::from(open(dir.as_raw_fd(), file_name, flags, 0o666)?);
+    if !file.metadata()?.is_file() {
+        return Err(Error::new(ErrorKind::InvalidInput, "not a regular file"));
+    }
+    if crate::sandbox::is_run_log_file(&file) {
+        return Err(Error::new(ErrorKind::PermissionDenied, "the run log is not writable by agents"));
+    }
+    file.set_len(0)?;
+    file.write_all(content)
 }
 
 /// `ask` policy: prompt on stderr, read y/N from stdin. No terminal means deny.

@@ -44,6 +44,14 @@ pub fn is_run_log(path: &Path) -> bool {
     log.iter().any(|p| p.as_os_str().eq_ignore_ascii_case(path.as_os_str()) || (target.is_some() && id(p) == target))
 }
 
+/// Whether an open file is the run log, by device and inode. `is_run_log` checks a path, which can change between the
+/// check and the open; this checks the file that was actually opened.
+pub fn is_run_log_file(f: &std::fs::File) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let (Some(log), Ok(m)) = (RUN_LOG.get(), f.metadata()) else { return false };
+    log.iter().any(|p| std::fs::metadata(p).is_ok_and(|l| (l.dev(), l.ino()) == (m.dev(), m.ino())))
+}
+
 /// True when the run log sits inside a directory that `sb` lets sandboxed commands write. On Linux, Landlock
 /// cannot carve a file out of a writable directory, so a `shell` tool could rewrite the log there.
 pub fn run_log_exposed(cwd: &Path, sb: &SandboxCfg) -> bool {
@@ -173,6 +181,13 @@ pub fn seatbelt_profile_for(cwd: &Path, sb: &SandboxCfg, protected: &[PathBuf]) 
     for path in protected {
         p.push_str(&format!("(deny file-write* (literal {}))\n", sbpl_quote(path)?));
     }
+    // The rule above matches the log's path. Renaming a directory that contains the log would put it at a path the
+    // rule no longer matches, so refuse to rename or remove every ancestor directory as well.
+    let ancestors: BTreeSet<&Path> =
+        protected.iter().flat_map(|log| log.ancestors().skip(1)).filter(|dir| dir.parent().is_some()).collect();
+    for dir in ancestors {
+        p.push_str(&format!("(deny file-write-unlink (literal {}))\n", sbpl_quote(dir)?));
+    }
     if sb.net == SandboxNet::Allow {
         p.push_str("(allow network*)\n(allow system-socket)\n");
     }
@@ -273,11 +288,11 @@ pub(crate) mod linux {
     }
 
     #[repr(C)]
-    struct SockFilter {
-        code: u16,
-        jt: u8,
-        jf: u8,
-        k: u32,
+    pub struct SockFilter {
+        pub code: u16,
+        pub jt: u8,
+        pub jf: u8,
+        pub k: u32,
     }
 
     #[repr(C)]
@@ -385,35 +400,71 @@ pub(crate) mod linux {
     }
 
     #[cfg(target_arch = "x86_64")]
-    const EXPECTED_ARCH: u32 = 0xc000_003e; // AUDIT_ARCH_X86_64
+    pub const EXPECTED_ARCH: u32 = 0xc000_003e; // AUDIT_ARCH_X86_64
     #[cfg(target_arch = "aarch64")]
-    const EXPECTED_ARCH: u32 = 0xc000_00b7; // AUDIT_ARCH_AARCH64
+    pub const EXPECTED_ARCH: u32 = 0xc000_00b7; // AUDIT_ARCH_AARCH64
+
+    /// seccomp return values: `SECCOMP_RET_ERRNO | EACCES` and `SECCOMP_RET_ALLOW`.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    pub const DENY: u32 = 0x0005_0000 | libc::EACCES as u32;
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    pub const ALLOW: u32 = 0x7fff_0000;
+    /// `io_uring_setup` has the same number on x86_64 and aarch64.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    const SYS_IO_URING_SETUP: u32 = 425;
+
+    /// Where a filter jump goes: the next instruction, the final deny, or the final allow.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[derive(Clone, Copy)]
+    enum To {
+        Next,
+        Deny,
+        Allow,
+    }
+
+    /// The `net: deny` program as (opcode, operand, jump if true, jump if false). Opcodes: 0x20 load a word of
+    /// `seccomp_data`, 0x15 jump if equal, 0x45 jump if any bit is set.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    const STEPS: &[(u16, u32, To, To)] = &[
+        (0x20, 4, To::Next, To::Next),                       // load arch
+        (0x15, EXPECTED_ARCH, To::Next, To::Deny),           // another ABI (32-bit compat): refuse
+        (0x20, 0, To::Next, To::Next),                       // load syscall number
+        #[cfg(target_arch = "x86_64")]
+        (0x45, 0x4000_0000, To::Deny, To::Next),             // x32 ABI flag: refuse
+        (0x15, SYS_IO_URING_SETUP, To::Deny, To::Next),      // io_uring can open sockets itself: refuse
+        (0x15, libc::SYS_socket as u32, To::Next, To::Allow),
+        (0x20, 16, To::Next, To::Next),                      // load socket domain (args[0], low word)
+        (0x15, libc::AF_INET as u32, To::Deny, To::Next),
+        (0x15, libc::AF_INET6 as u32, To::Deny, To::Allow),
+    ];
+
+    /// The `net: deny` seccomp-bpf program. It refuses, with `EACCES`, `socket(AF_INET | AF_INET6)`, `io_uring_setup`
+    /// and every syscall made through another ABI: 32-bit compat on x86_64 and the x32 ABI have their own syscall
+    /// numbers, so letting them through would skip the checks. Everything else is allowed. It is built on the stack
+    /// because it runs between `fork` and `exec`, where heap allocation is not safe.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    pub fn net_deny_filter() -> [SockFilter; STEPS.len() + 2] {
+        let n = STEPS.len();
+        std::array::from_fn(|i| {
+            if i == n {
+                return SockFilter { code: 0x06, jt: 0, jf: 0, k: DENY };
+            }
+            if i == n + 1 {
+                return SockFilter { code: 0x06, jt: 0, jf: 0, k: ALLOW };
+            }
+            let (code, k, yes, no) = STEPS[i];
+            let jump = |to: To| match to {
+                To::Next => 0,
+                To::Deny => n - i - 1,
+                To::Allow => n - i,
+            } as u8;
+            SockFilter { code, jt: jump(yes), jf: jump(no), k }
+        })
+    }
 
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     unsafe fn apply_seccomp_net_deny() -> io::Result<()> {
-        const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
-        const SECCOMP_RET_ERRNO: u32 = 0x0005_0000;
-
-        let filter = [
-            // [0] load seccomp_data.arch (offset 4)
-            SockFilter { code: 0x20, jt: 0, jf: 0, k: 4 },
-            // [1] if arch != EXPECTED_ARCH -> jump to [8] ALLOW
-            SockFilter { code: 0x15, jt: 0, jf: 6, k: EXPECTED_ARCH },
-            // [2] load seccomp_data.nr (offset 0)
-            SockFilter { code: 0x20, jt: 0, jf: 0, k: 0 },
-            // [3] if nr != SYS_socket -> jump to [8] ALLOW
-            SockFilter { code: 0x15, jt: 0, jf: 4, k: libc::SYS_socket as u32 },
-            // [4] load seccomp_data.args[0] low 32 bits (domain, offset 16)
-            SockFilter { code: 0x20, jt: 0, jf: 0, k: 16 },
-            // [5] if domain == AF_INET -> jump to [7] ERRNO
-            SockFilter { code: 0x15, jt: 1, jf: 0, k: libc::AF_INET as u32 },
-            // [6] if domain == AF_INET6 -> [7] ERRNO else [8] ALLOW
-            SockFilter { code: 0x15, jt: 0, jf: 1, k: libc::AF_INET6 as u32 },
-            // [7] deny with EACCES
-            SockFilter { code: 0x06, jt: 0, jf: 0, k: SECCOMP_RET_ERRNO | (libc::EACCES as u32) },
-            // [8] allow
-            SockFilter { code: 0x06, jt: 0, jf: 0, k: SECCOMP_RET_ALLOW },
-        ];
+        let filter = net_deny_filter();
         let prog = SockFprog { len: filter.len() as u16, filter: filter.as_ptr() };
         let rc = unsafe { libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &prog as *const SockFprog, 0, 0) };
         if rc != 0 {
