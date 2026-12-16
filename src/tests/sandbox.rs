@@ -252,11 +252,31 @@ async fn sandboxed_commands_cannot_hard_link_outside_files_into_the_workspace() 
 #[test]
 fn a_log_is_exposed_when_the_sandbox_can_write_its_directory() {
     let dir = tempfile::tempdir().unwrap();
+    // The log path is canonical in real use (`protect_run_log` canonicalizes it); on macOS the temp dir is a symlink.
+    let root = dir.path().canonicalize().unwrap();
     let sb = SandboxCfg::default();
-    assert!(log_exposed_at(&dir.path().join("slaterun.db"), dir.path(), &sb), "inside the project");
-    assert!(!log_exposed_at(Path::new("/slaterun-state-not-writable/x.db"), dir.path(), &sb), "outside every writable root");
+    assert!(log_exposed_at(&root.join("slaterun.db"), &root, &sb), "inside the project");
+    assert!(!log_exposed_at(Path::new("/slaterun-state-not-writable/x.db"), &root, &sb), "outside every writable root");
     let off = SandboxCfg { fs: SandboxFs::Off, ..SandboxCfg::default() };
-    assert!(log_exposed_at(Path::new("/slaterun-state-not-writable/x.db"), dir.path(), &off), "fs: off can write anywhere");
+    assert!(log_exposed_at(Path::new("/slaterun-state-not-writable/x.db"), &root, &off), "fs: off can write anywhere");
     let read_only = SandboxCfg { fs: SandboxFs::ReadOnly, ..SandboxCfg::default() };
-    assert!(!log_exposed_at(&dir.path().join("slaterun.db"), dir.path(), &read_only), "read-only cannot write at all");
+    assert!(!log_exposed_at(&root.join("slaterun.db"), &root, &read_only), "read-only cannot write at all");
+}
+
+#[test]
+fn protected_paths_are_absolute_and_resolve_symlinks_even_before_the_directory_exists() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::create_dir(root.join("real")).unwrap();
+    symlink(root.join("real"), root.join("link")).unwrap();
+
+    // A relative --db and --state-dir, the state directory not created yet and reached through a symlink.
+    let paths = protected_paths(Path::new("t.db"), Some(Path::new("link/state")), &root);
+    assert_eq!(paths[0], root.join("t.db"));
+    assert_eq!(paths[1], root.join("t.db-wal"));
+    assert_eq!(paths[2], root.join("t.db-shm"));
+    assert_eq!(paths[3], root.join("real/state/anchors"), "{paths:?}");
+    assert!(paths.iter().all(|p| p.is_absolute()));
+    assert_eq!(protected_paths(Path::new("t.db"), None, &root).len(), 3);
 }
