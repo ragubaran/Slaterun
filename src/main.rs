@@ -2,16 +2,19 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use slaterun::effects::Mode;
 use slaterun::log::Log;
-use slaterun::{audit, check, config, diff, sandbox, scheduler, testing, ui};
-use std::path::PathBuf;
+use slaterun::{audit, check, config, diff, sandbox, scheduler, state, testing, ui, verify};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 #[derive(Parser)]
 #[command(name = "slaterun", version, about = "Agent runtime with a built-in flight recorder")]
 struct Cli {
-    /// SQLite file holding runs and events
-    #[arg(long, global = true, default_value = "slaterun.db")]
-    db: PathBuf,
+    /// SQLite file holding runs and events [default: a file per directory under ~/.local/state/slaterun]
+    #[arg(long, global = true)]
+    db: Option<PathBuf>,
+    /// Directory for the default run log and the head-hash anchors [default: $XDG_STATE_HOME/slaterun or ~/.local/state/slaterun]
+    #[arg(long, global = true)]
+    state_dir: Option<PathBuf>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -26,17 +29,29 @@ enum Cmd {
         /// Serve recorded `tool.call` and `mcp.list` outputs from an existing run
         #[arg(long = "tools-recorded")]
         tools_recorded: Option<String>,
+        /// Start even if a `shell` tool could rewrite the run log (Linux only)
+        #[arg(long)]
+        allow_exposed_log: bool,
     },
     /// Replay a recorded run without calling anything outside
     Replay { run_id: String },
     /// Continue a stopped or crashed run: serve its recorded effects, then go live
-    Resume { run_id: String, file: PathBuf },
+    Resume {
+        run_id: String,
+        file: PathBuf,
+        /// Start even if a `shell` tool could rewrite the run log (Linux only)
+        #[arg(long)]
+        allow_exposed_log: bool,
+    },
     /// Branch a recorded run at event sequence `--at <seq>` and continue live
     Fork {
         run_id: String,
         #[arg(long)]
         at: i64,
         file: PathBuf,
+        /// Start even if a `shell` tool could rewrite the run log (Linux only)
+        #[arg(long)]
+        allow_exposed_log: bool,
     },
     /// Compare two runs: shared hash prefix, board/effect changes, tokens, cost and duration
     Diff {
@@ -58,6 +73,8 @@ enum Cmd {
     },
     /// Check a run for repeated work, unresolved failures and an unverified finish
     Audit { run_id: String },
+    /// Recompute a run's hash chain and compare its head with the copy recorded outside the log
+    Verify { run_id: String },
     /// List runs
     Runs,
     /// Print a run's events
@@ -101,24 +118,50 @@ async fn main() -> ExitCode {
     }
 }
 
-/// Warnings printed before a live run: `check` warnings, plus a note when a `shell` tool could rewrite the run log.
-fn warn_before_run(cfg: &config::Config) {
+/// Checks before a live run: prints the `check` warnings, and on Linux refuses to start when a `shell` tool could
+/// rewrite the run log (Landlock cannot protect a file inside a directory the sandbox may write; macOS denies it).
+fn before_run(cfg: &config::Config, allow_exposed_log: bool) -> Result<()> {
     for w in check::check(cfg).warnings {
         eprintln!("warning: {w}");
     }
     let shell = |a: &config::AgentCfg| a.toolsets.iter().any(|t| matches!(t, config::Toolset::Shell { .. }));
     for (name, agent) in cfg.agents.iter().filter(|(_, a)| shell(a)) {
         if cfg!(target_os = "linux") && sandbox::run_log_exposed(&cfg.base_dir, cfg.sandbox_for(agent)) {
-            eprintln!(
-                "warning: agent `{name}` has a shell tool and the run log is inside a directory its sandbox can write (the project or a temp dir); \
-                 Linux cannot protect it, so point `--db` somewhere else"
+            let msg = format!(
+                "agent `{name}` has a shell tool and the run log or its head-hash anchors are in a directory its sandbox can write, which Linux cannot protect; \
+                 point `--db` and `--state-dir` at paths outside the project and temp directories (the defaults are), or pass `--allow-exposed-log`"
             );
+            if !allow_exposed_log {
+                anyhow::bail!("{msg}");
+            }
+            eprintln!("warning: {msg}");
         }
+    }
+    Ok(())
+}
+
+/// Records a finished run's head hash outside the log, so `slaterun verify` can tell if the log was rewritten.
+fn anchor(state: Option<&Path>, out: &scheduler::Outcome) {
+    let (Some(state), Some(head)) = (state, out.head.as_deref()) else { return };
+    if let Err(e) = state::record_anchor(state, &out.run_id, head) {
+        eprintln!("warning: could not record the run's head hash in {}: {e}", state.display());
     }
 }
 
 async fn real_main(cli: Cli) -> Result<ExitCode> {
-    sandbox::protect_run_log(&cli.db);
+    let state = cli.state_dir.clone().or_else(state::state_dir);
+    let db = match &cli.db {
+        Some(db) => db.clone(),
+        None => {
+            let db = state::default_db(state.as_deref(), &std::env::current_dir()?);
+            let needs_log = !matches!(cli.cmd, Cmd::Check { .. } | Cmd::Test { .. });
+            if let Some(dir) = db.parent().filter(|d| needs_log && !d.as_os_str().is_empty()) {
+                std::fs::create_dir_all(dir)?;
+            }
+            db
+        }
+    };
+    sandbox::protect_run_log(&db, state.as_deref());
     match cli.cmd {
         Cmd::Check { file } => {
             let (cfg, _) = config::load(&file)?;
@@ -132,38 +175,41 @@ async fn real_main(cli: Cli) -> Result<ExitCode> {
             println!("sandbox: fs={}, net={}", cfg.sandbox.fs, cfg.sandbox.net);
             Ok(ExitCode::SUCCESS)
         }
-        Cmd::Run { file, tools_recorded } => {
+        Cmd::Run { file, tools_recorded, allow_exposed_log } => {
             let (cfg, text) = config::load(&file)?;
-            warn_before_run(&cfg);
-            let log = Log::open(&cli.db)?;
+            before_run(&cfg, allow_exposed_log)?;
+            let log = Log::open(&db)?;
             let out = match tools_recorded {
                 Some(from) => scheduler::run_tools_recorded(&log, &from, &cfg, &text).await?,
                 None => scheduler::run(&cfg, &text, &log, Mode::Live, None).await?,
             };
+            anchor(state.as_deref(), &out);
             println!("run {}: {}", out.run_id, out.status);
             let ok = matches!(out.status.as_str(), "done" | "quiet");
             Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
-        Cmd::Resume { run_id, file } => {
+        Cmd::Resume { run_id, file, allow_exposed_log } => {
             let (cfg, text) = config::load(&file)?;
-            warn_before_run(&cfg);
-            let log = Log::open(&cli.db)?;
+            before_run(&cfg, allow_exposed_log)?;
+            let log = Log::open(&db)?;
             let out = scheduler::resume(&log, &run_id, &cfg, &text).await?;
+            anchor(state.as_deref(), &out);
             println!("run {}: {} (resumed from {run_id})", out.run_id, out.status);
             let ok = matches!(out.status.as_str(), "done" | "quiet");
             Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
-        Cmd::Fork { run_id, at, file } => {
+        Cmd::Fork { run_id, at, file, allow_exposed_log } => {
             let (cfg, text) = config::load(&file)?;
-            warn_before_run(&cfg);
-            let log = Log::open(&cli.db)?;
+            before_run(&cfg, allow_exposed_log)?;
+            let log = Log::open(&db)?;
             let out = scheduler::fork(&log, &run_id, at, &cfg, &text).await?;
+            anchor(state.as_deref(), &out);
             println!("run {}: {} (forked from {run_id}@#{at})", out.run_id, out.status);
             let ok = matches!(out.status.as_str(), "done" | "quiet");
             Ok(if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
         Cmd::Diff { old_run_id, new_run_id, json } => {
-            let report = diff::diff_runs(&Log::open(&cli.db)?, &old_run_id, &new_run_id)?;
+            let report = diff::diff_runs(&Log::open(&db)?, &old_run_id, &new_run_id)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
@@ -173,7 +219,7 @@ async fn real_main(cli: Cli) -> Result<ExitCode> {
         }
         Cmd::Test { action, dir, tools_recorded, allow_unverified } => match action {
             Some(TestCmd::Add { run_id, name, dir }) => {
-                let path = testing::add_fixture(&Log::open(&cli.db)?, &run_id, &dir, name.as_deref())?;
+                let path = testing::add_fixture(&Log::open(&db)?, &run_id, &dir, name.as_deref())?;
                 println!("saved fixture {}", path.display());
                 eprintln!("note: a fixture holds every recorded request, tool argument and model body verbatim; review it for secrets before committing");
                 Ok(ExitCode::SUCCESS)
@@ -184,7 +230,7 @@ async fn real_main(cli: Cli) -> Result<ExitCode> {
             None => run_test_cli(&dir, tools_recorded.as_deref(), allow_unverified).await,
         },
         Cmd::Replay { run_id } => {
-            let log = Log::open(&cli.db)?;
+            let log = Log::open(&db)?;
             let (out, identical) = scheduler::replay(&log, &run_id).await?;
             let head = out.head.clone().unwrap_or_default();
             if identical {
@@ -200,7 +246,7 @@ async fn real_main(cli: Cli) -> Result<ExitCode> {
             }
         }
         Cmd::Audit { run_id } => {
-            let report = audit::audit_run(&Log::open(&cli.db)?, &run_id)?;
+            let report = audit::audit_run(&Log::open(&db)?, &run_id)?;
             for (title, lines) in [("repeated work", &report.repeated), ("unresolved failures", &report.failures)] {
                 println!("{title}");
                 if lines.is_empty() {
@@ -214,8 +260,28 @@ async fn real_main(cli: Cli) -> Result<ExitCode> {
             println!("{}", report.summary);
             Ok(if report.clean() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
+        Cmd::Verify { run_id } => {
+            let anchored = state.as_deref().map(|s| state::anchored_heads(s, &run_id)).unwrap_or_default();
+            let report = verify::verify_run(&Log::open(&db)?, &run_id, &anchored)?;
+            println!("run {run_id}: {} events, head {}", report.events, report.head.as_deref().unwrap_or("-"));
+            for p in report.problems.iter().take(20) {
+                println!("  {p}");
+            }
+            if report.problems.len() > 20 {
+                println!("  ... and {} more", report.problems.len() - 20);
+            }
+            match &report.anchor {
+                verify::Anchor::Matches => println!("anchor: matches the head recorded outside the log"),
+                verify::Anchor::Missing => println!(
+                    "anchor: none recorded for this run, so only edits that left the hashes stale are caught"
+                ),
+                verify::Anchor::Differs(a) => println!("anchor: DIFFERS from the head recorded outside the log ({a})"),
+            }
+            println!("{}", if report.ok() { "ok: the log is intact" } else { "FAILED: the log was changed after it was recorded" });
+            Ok(if report.ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+        }
         Cmd::Runs => {
-            for r in Log::open(&cli.db)?.runs()? {
+            for r in Log::open(&db)?.runs()? {
                 let lineage = match (r.replay_of, r.resumed_from, r.fork_seq) {
                     (Some(o), _, _) => format!("  replay of {o}"),
                     (_, Some(o), Some(at)) => format!("  forked from {o}@#{at}"),
@@ -227,14 +293,14 @@ async fn real_main(cli: Cli) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Show { run_id } => {
-            for e in Log::open(&cli.db)?.events(&run_id, 0)? {
+            for e in Log::open(&db)?.events(&run_id, 0)? {
                 let short: String = e.payload.to_string().chars().take(120).collect();
                 println!("#{:<4} {:<14} {:<12} {short}", e.seq, e.kind, e.agent.unwrap_or_default());
             }
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Ui { port } => {
-            ui::serve(&cli.db, port).await?;
+            ui::serve(&db, port).await?;
             Ok(ExitCode::SUCCESS)
         }
     }

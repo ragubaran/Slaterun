@@ -14,6 +14,8 @@ pub mod provider;
 pub mod sandbox;
 pub mod scheduler;
 pub mod script;
+pub mod state;
 pub mod testing;
 pub mod tools;
 pub mod ui;
+pub mod verify;

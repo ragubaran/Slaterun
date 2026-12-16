@@ -226,12 +226,17 @@ async fn write_file_cannot_overwrite_the_run_log() {
     let (dir, _c, t) = setup();
     let (m, base) = (Mcp::default(), dir.path());
     std::fs::write(base.join("slaterun.db"), "log").unwrap();
-    crate::sandbox::protect_run_log(&base.join("slaterun.db"));
+    crate::sandbox::protect_run_log(&base.join("slaterun.db"), Some(&base.join("state")));
     for name in ["slaterun.db", "slaterun.db-wal", "slaterun.db-shm"] {
         let r = t.exec(&m, base, "write_file", &json!({"path": name, "content": "forged"})).await.unwrap();
         assert_eq!(r["is_error"], true, "{name}");
         assert!(r["output"].as_str().unwrap().contains("run log"), "{r}");
     }
+    // The head-hash anchors are protected like the log: a forged entry would defeat `slaterun verify`.
+    std::fs::create_dir(base.join("state")).unwrap();
+    let r = t.exec(&m, base, "write_file", &json!({"path": "state/anchors", "content": "forged"})).await.unwrap();
+    assert_eq!(r["is_error"], true, "{r}");
+    assert!(!base.join("state/anchors").exists());
     // Other names for the same file are refused too: a different case (macOS volumes are case-insensitive) and a hard link.
     std::fs::hard_link(base.join("slaterun.db"), base.join("alias.txt")).unwrap();
     for name in ["SLATERUN.DB", "alias.txt"] {
