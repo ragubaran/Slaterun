@@ -10,6 +10,7 @@
 //!    (ABI v1+) and blocks `AF_INET`/`AF_INET6` sockets via seccomp when `net: deny`.
 
 use crate::config::{SandboxCfg, SandboxFs, SandboxNet};
+use crate::netproxy::{NetPolicy, NetProxy};
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -96,15 +97,27 @@ const SAFE_ENV: &[&str] = &[
     "SYSTEMROOT",
 ];
 
-/// Builds a `tokio::process::Command` configured with environment scrubbing and the active OS sandbox.
-pub fn command(program: &str, args: &[String], cwd: &Path, sb: &SandboxCfg) -> io::Result<Command> {
-    let mut cmd = build_os_command(program, args, cwd, sb)?;
-    cmd.current_dir(cwd);
-    apply_env(&mut cmd, sb);
-    Ok(cmd)
+fn net_policy(sb: &SandboxCfg) -> NetPolicy {
+    NetPolicy { allow: sb.net_allow.clone(), deny_private: sb.net_deny_private }
 }
 
-fn apply_env(cmd: &mut Command, sb: &SandboxCfg) {
+/// Builds a `tokio::process::Command` configured with environment scrubbing and the active OS sandbox. When
+/// `sb.net` is `proxy`, also starts the loopback proxy the child's `HTTP_PROXY`/`HTTPS_PROXY` point at; the
+/// returned `NetProxy` must stay alive (and be asked for `drain_events` to log them) until the child exits,
+/// since dropping it tears the proxy down.
+pub async fn command(program: &str, args: &[String], cwd: &Path, sb: &SandboxCfg) -> io::Result<(Command, Option<NetProxy>)> {
+    let proxy = match sb.net {
+        SandboxNet::Proxy => Some(NetProxy::start(net_policy(sb)).await?),
+        _ => None,
+    };
+    let port = proxy.as_ref().map(|p| p.port);
+    let mut cmd = build_os_command(program, args, cwd, sb, port)?;
+    cmd.current_dir(cwd);
+    apply_env(&mut cmd, sb, port);
+    Ok((cmd, proxy))
+}
+
+fn apply_env(cmd: &mut Command, sb: &SandboxCfg, proxy_port: Option<u16>) {
     cmd.env_clear();
     for (k, v) in std::env::vars_os() {
         let Some(name) = k.to_str() else { continue };
@@ -113,6 +126,13 @@ fn apply_env(cmd: &mut Command, sb: &SandboxCfg) {
         if baseline || allowed {
             cmd.env(k, v);
         }
+    }
+    if let Some(port) = proxy_port {
+        let proxy = format!("http://127.0.0.1:{port}");
+        for var in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"] {
+            cmd.env(var, &proxy);
+        }
+        cmd.env("NO_PROXY", "").env("no_proxy", "");
     }
 }
 
@@ -168,12 +188,12 @@ pub fn sbpl_quote(path: &Path) -> io::Result<String> {
 }
 
 /// Generates a macOS Seatbelt (`.sb`) profile for `sb` rooted at `cwd`.
-pub fn seatbelt_profile(cwd: &Path, sb: &SandboxCfg) -> io::Result<String> {
-    seatbelt_profile_for(cwd, sb, RUN_LOG.get().map(Vec::as_slice).unwrap_or_default())
+pub fn seatbelt_profile(cwd: &Path, sb: &SandboxCfg, proxy_port: Option<u16>) -> io::Result<String> {
+    seatbelt_profile_for(cwd, sb, RUN_LOG.get().map(Vec::as_slice).unwrap_or_default(), proxy_port)
 }
 
 /// Like `seatbelt_profile`, with `protected` paths denied for writing after every allow rule (later rules win).
-pub fn seatbelt_profile_for(cwd: &Path, sb: &SandboxCfg, protected: &[PathBuf]) -> io::Result<String> {
+pub fn seatbelt_profile_for(cwd: &Path, sb: &SandboxCfg, protected: &[PathBuf], proxy_port: Option<u16>) -> io::Result<String> {
     let mut p = String::from(
         "(version 1)\n\
          (deny default)\n\
@@ -208,27 +228,33 @@ pub fn seatbelt_profile_for(cwd: &Path, sb: &SandboxCfg, protected: &[PathBuf]) 
     for dir in ancestors {
         p.push_str(&format!("(deny file-write-unlink (literal {}))\n", sbpl_quote(dir)?));
     }
-    if sb.net == SandboxNet::Allow {
-        p.push_str("(allow network*)\n(allow system-socket)\n");
+    match (sb.net, proxy_port) {
+        (SandboxNet::Allow, _) => p.push_str("(allow network*)\n(allow system-socket)\n"),
+        // Only this one loopback port is reachable: Seatbelt checks the remote address itself, so this
+        // holds even though the port the proxy picked is otherwise just an ordinary ephemeral port.
+        (SandboxNet::Proxy, Some(port)) => {
+            p.push_str(&format!("(allow network-outbound (remote ip \"localhost:{port}\"))\n(allow system-socket)\n"))
+        }
+        (SandboxNet::Proxy, None) | (SandboxNet::Deny, _) => {}
     }
     Ok(p)
 }
 
 #[cfg(target_os = "macos")]
-fn build_os_command(program: &str, args: &[String], cwd: &Path, sb: &SandboxCfg) -> io::Result<Command> {
+fn build_os_command(program: &str, args: &[String], cwd: &Path, sb: &SandboxCfg, proxy_port: Option<u16>) -> io::Result<Command> {
     if sb.fs == SandboxFs::Off && sb.net == SandboxNet::Allow {
         let mut cmd = Command::new(program);
         cmd.args(args);
         return Ok(cmd);
     }
-    let profile = seatbelt_profile(cwd, sb)?;
+    let profile = seatbelt_profile(cwd, sb, proxy_port)?;
     let mut cmd = Command::new("/usr/bin/sandbox-exec");
     cmd.arg("-p").arg(profile).arg("--").arg(program).args(args);
     Ok(cmd)
 }
 
 #[cfg(target_os = "linux")]
-fn build_os_command(program: &str, args: &[String], cwd: &Path, sb: &SandboxCfg) -> io::Result<Command> {
+fn build_os_command(program: &str, args: &[String], cwd: &Path, sb: &SandboxCfg, proxy_port: Option<u16>) -> io::Result<Command> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
 
@@ -259,13 +285,13 @@ fn build_os_command(program: &str, args: &[String], cwd: &Path, sb: &SandboxCfg)
     // SAFETY: `pre_exec` closure runs in the child between fork and exec and uses only
     // async-signal-safe syscalls with pre-allocated CStrings (zero heap allocation).
     unsafe {
-        cmd.pre_exec(move || linux::apply(&root_cstr, &writable_cstrs, fs_mode, net_mode));
+        cmd.pre_exec(move || linux::apply(&root_cstr, &writable_cstrs, fs_mode, net_mode, proxy_port));
     }
     Ok(cmd)
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn build_os_command(program: &str, args: &[String], _cwd: &Path, sb: &SandboxCfg) -> io::Result<Command> {
+fn build_os_command(program: &str, args: &[String], _cwd: &Path, sb: &SandboxCfg, _proxy_port: Option<u16>) -> io::Result<Command> {
     if sb.fs != SandboxFs::Off || sb.net != SandboxNet::Allow {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -326,6 +352,7 @@ pub(crate) mod linux {
         writable: &[CString],
         fs_mode: SandboxFs,
         net_mode: SandboxNet,
+        proxy_port: Option<u16>,
     ) -> io::Result<()> {
         if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
             return Err(io::Error::last_os_error());
@@ -333,8 +360,15 @@ pub(crate) mod linux {
         if fs_mode != SandboxFs::Off {
             unsafe { apply_landlock(root, writable)? };
         }
-        if net_mode == SandboxNet::Deny {
-            unsafe { apply_seccomp_net_deny()? };
+        match net_mode {
+            SandboxNet::Deny => unsafe { apply_seccomp_net_deny()? },
+            SandboxNet::Proxy => {
+                let port = proxy_port
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "sandbox.net: proxy with no running proxy"))?;
+                unsafe { apply_landlock_net_proxy(port)? };
+                unsafe { apply_seccomp_net_proxy()? };
+            }
+            SandboxNet::Allow => {}
         }
         Ok(())
     }
@@ -419,6 +453,89 @@ pub(crate) mod linux {
         }
     }
 
+    const LANDLOCK_ACCESS_NET_CONNECT_TCP: u64 = 1 << 1;
+    const LANDLOCK_RULE_NET_PORT: libc::c_int = 2;
+
+    /// ABI v4 adds a second field (zero on an older kernel's `landlock_ruleset_attr`, which only has
+    /// `handled_access_fs`); the probe call still needs the right size for the kernel to fill in the ABI it
+    /// actually supports when we pass a null attribute pointer.
+    #[repr(C)]
+    struct NetRulesetAttr {
+        handled_access_fs: u64,
+        handled_access_net: u64,
+    }
+
+    #[repr(C, packed)]
+    struct NetPortAttr {
+        allowed_access: u64,
+        port: u64,
+    }
+
+    /// Restricts outbound TCP `connect()` to port `port` only, via Landlock ABI v4
+    /// (`LANDLOCK_ACCESS_NET_CONNECT_TCP`, kernel >= 6.7). Fails closed with a clear error on an older kernel,
+    /// rather than silently running `sandbox.net: proxy` with no kernel enforcement at all.
+    ///
+    /// **Known limit:** Landlock's network rule keys on the port number alone, not the destination address, so
+    /// this does not by itself prove the child can reach only the loopback proxy — a server the child's own
+    /// traffic could otherwise reach that happens to listen on the same (ephemeral, newly chosen per run)
+    /// port would also be reachable, bypassing the proxy's allow-list and `deny_private` check entirely. It
+    /// does cut every other port (and so almost every other destination) and is the only kernel-level net
+    /// control Landlock offers; closing the gap needs a network namespace or equivalent, which an unprivileged
+    /// sandbox cannot set up. Tracked as NET-2 in `docs/pending_issue.md`.
+    unsafe fn apply_landlock_net_proxy(port: u16) -> io::Result<()> {
+        let abi = unsafe {
+            libc::syscall(
+                libc::SYS_landlock_create_ruleset,
+                std::ptr::null::<NetRulesetAttr>(),
+                0usize,
+                LANDLOCK_CREATE_RULESET_VERSION,
+            )
+        };
+        if abi < 4 {
+            let detail =
+                if abi < 0 { io::Error::last_os_error().to_string() } else { format!("kernel only supports ABI {abi}") };
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
+                    "sandbox.net: proxy needs Landlock ABI v4 (kernel >= 6.7) to restrict outbound connections to the \
+                     proxy port ({detail}); refusing to start rather than run the proxy with no kernel enforcement. \
+                     Use `net: deny` or `net: allow` on this kernel instead."
+                ),
+            ));
+        }
+        let attr = NetRulesetAttr { handled_access_fs: 0, handled_access_net: LANDLOCK_ACCESS_NET_CONNECT_TCP };
+        let ruleset_fd = unsafe {
+            libc::syscall(
+                libc::SYS_landlock_create_ruleset,
+                &attr as *const NetRulesetAttr,
+                std::mem::size_of::<NetRulesetAttr>(),
+                0u32,
+            )
+        };
+        if ruleset_fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let ruleset_fd = ruleset_fd as libc::c_int;
+        let rule = NetPortAttr { allowed_access: LANDLOCK_ACCESS_NET_CONNECT_TCP, port: port as u64 };
+        let res: io::Result<()> = unsafe {
+            (|| {
+                if libc::syscall(libc::SYS_landlock_add_rule, ruleset_fd, LANDLOCK_RULE_NET_PORT, &rule as *const NetPortAttr, 0u32)
+                    < 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::syscall(libc::SYS_landlock_restrict_self, ruleset_fd, 0u32) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            })()
+        };
+        unsafe {
+            libc::close(ruleset_fd);
+        }
+        res
+    }
+
     #[cfg(target_arch = "x86_64")]
     pub const EXPECTED_ARCH: u32 = 0xc000_003e; // AUDIT_ARCH_X86_64
     #[cfg(target_arch = "aarch64")]
@@ -433,11 +550,12 @@ pub(crate) mod linux {
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     const SYS_IO_URING_SETUP: u32 = 425;
 
-    /// Where a filter jump goes: the next instruction, the final deny, or the final allow.
+    /// Where a filter jump goes: the next instruction, one past it, the final deny, or the final allow.
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[derive(Clone, Copy)]
     enum To {
         Next,
+        Skip1,
         Deny,
         Allow,
     }
@@ -475,6 +593,7 @@ pub(crate) mod linux {
             let (code, k, yes, no) = STEPS[i];
             let jump = |to: To| match to {
                 To::Next => 0,
+                To::Skip1 => 1,
                 To::Deny => n - i - 1,
                 To::Allow => n - i,
             } as u8;
@@ -496,6 +615,66 @@ pub(crate) mod linux {
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     unsafe fn apply_seccomp_net_deny() -> io::Result<()> {
         Err(io::Error::new(io::ErrorKind::Unsupported, "seccomp net:deny is only supported on x86_64 and aarch64"))
+    }
+
+    /// `net: proxy`'s program: like `STEPS`, but it allows `socket(AF_INET | AF_INET6, SOCK_STREAM[|CLOEXEC][|NONBLOCK])`
+    /// instead of refusing every `AF_INET`/`AF_INET6` socket outright. Landlock restricts where that TCP socket may
+    /// `connect()` to (the proxy's port, see `apply_landlock_net_proxy`); this only needs to keep UDP and raw
+    /// sockets out, since Landlock's network rule does not cover them.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    const PROXY_STEPS: &[(u16, u32, To, To)] = &[
+        (0x20, 4, To::Next, To::Next),                  // load arch
+        (0x15, EXPECTED_ARCH, To::Next, To::Deny),      // another ABI (32-bit compat): refuse
+        (0x20, 0, To::Next, To::Next),                  // load syscall number
+        #[cfg(target_arch = "x86_64")]
+        (0x45, 0x4000_0000, To::Deny, To::Next),        // x32 ABI flag: refuse
+        (0x15, SYS_IO_URING_SETUP, To::Deny, To::Next), // io_uring can open sockets itself: refuse
+        (0x15, libc::SYS_socket as u32, To::Next, To::Allow),
+        (0x20, 16, To::Next, To::Next),                 // load socket domain (args[0], low word)
+        (0x15, libc::AF_INET as u32, To::Skip1, To::Next), // matched: skip the AF_INET6 check below
+        (0x15, libc::AF_INET6 as u32, To::Next, To::Allow), // neither: not an INET socket, nothing to restrict
+        (0x20, 24, To::Next, To::Next),                 // load socket type (args[1], low word)
+        (0x15, libc::SOCK_STREAM as u32, To::Allow, To::Next),
+        (0x15, (libc::SOCK_STREAM | libc::SOCK_CLOEXEC) as u32, To::Allow, To::Next),
+        (0x15, (libc::SOCK_STREAM | libc::SOCK_NONBLOCK) as u32, To::Allow, To::Next),
+        (0x15, (libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK) as u32, To::Allow, To::Deny),
+    ];
+
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    pub fn net_proxy_filter() -> [SockFilter; PROXY_STEPS.len() + 2] {
+        let n = PROXY_STEPS.len();
+        std::array::from_fn(|i| {
+            if i == n {
+                return SockFilter { code: 0x06, jt: 0, jf: 0, k: DENY };
+            }
+            if i == n + 1 {
+                return SockFilter { code: 0x06, jt: 0, jf: 0, k: ALLOW };
+            }
+            let (code, k, yes, no) = PROXY_STEPS[i];
+            let jump = |to: To| match to {
+                To::Next => 0,
+                To::Skip1 => 1,
+                To::Deny => n - i - 1,
+                To::Allow => n - i,
+            } as u8;
+            SockFilter { code, jt: jump(yes), jf: jump(no), k }
+        })
+    }
+
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    unsafe fn apply_seccomp_net_proxy() -> io::Result<()> {
+        let filter = net_proxy_filter();
+        let prog = SockFprog { len: filter.len() as u16, filter: filter.as_ptr() };
+        let rc = unsafe { libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &prog as *const SockFprog, 0, 0) };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    unsafe fn apply_seccomp_net_proxy() -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "seccomp net:proxy is only supported on x86_64 and aarch64"))
     }
 }
 

@@ -2,6 +2,7 @@ use crate::board::{Fields, schema_for};
 use crate::canon::canonical;
 use crate::config::{AgentCfg, Approve, Config, FunctionCfg, SandboxCfg, SandboxFs, Toolset};
 use crate::mcp::Mcp;
+use crate::netproxy::NetEvent;
 use crate::provider::ToolDef;
 use crate::script::run_cmd;
 use anyhow::{Result, bail};
@@ -136,40 +137,42 @@ impl AgentTools {
         Ok(())
     }
 
-    /// Runs a tool after its approval check. Returns `{output, is_error, approved_by}`.
-    pub async fn exec(&self, mcp: &Mcp, base: &Path, name: &str, args: &Value) -> Result<Value> {
+    /// Runs a tool after its approval check. Returns `{output, is_error, approved_by, net_events}`.
+    pub async fn exec(&self, mcp: &mut Mcp, base: &Path, name: &str, args: &Value) -> Result<Value> {
         let Some(imp) = self.impls.get(name) else {
-            return Ok(result(format!("unknown tool `{name}`"), true, "none"));
+            return Ok(result(format!("unknown tool `{name}`"), true, "none", &[]));
         };
         if args.get("_invalid_json").is_some() {
-            return Ok(result("arguments were not valid JSON".into(), true, "none"));
+            return Ok(result("arguments were not valid JSON".into(), true, "none", &[]));
         }
         let approved_by = match imp.approve() {
-            Approve::Deny => return Ok(result("denied by policy".into(), true, "policy")),
+            Approve::Deny => return Ok(result("denied by policy".into(), true, "policy", &[])),
             Approve::Auto => "policy",
             Approve::Ask => {
                 if !ask_user(name, args).await {
-                    return Ok(result("denied by user".into(), true, "user"));
+                    return Ok(result("denied by user".into(), true, "user", &[]));
                 }
                 "user"
             }
         };
         let s = |k: &str| args[k].as_str().unwrap_or_default().to_string();
-        let (output, is_error) = match imp {
-            ToolImpl::Think => ("ok".to_string(), false),
+        let (output, is_error, net_events) = match imp {
+            ToolImpl::Think => ("ok".to_string(), false, Vec::new()),
             ToolImpl::ReadFile => match scoped(base, &s("path")) {
-                Err(e) => (e, true),
+                Err(e) => (e, true, Vec::new()),
                 Ok(p) => match read_text(&p).await {
-                    Ok(text) => (text, false),
-                    Err(e) => (format!("read failed: {e}"), true),
+                    Ok(text) => (text, false, Vec::new()),
+                    Err(e) => (format!("read failed: {e}"), true, Vec::new()),
                 },
             },
             ToolImpl::WriteFile(_) if self.sandbox.fs == SandboxFs::ReadOnly => {
-                ("denied by sandbox (fs: read-only)".into(), true)
+                ("denied by sandbox (fs: read-only)".into(), true, Vec::new())
             }
             ToolImpl::WriteFile(_) => match scoped(base, &s("path")) {
-                Err(e) => (e, true),
-                Ok(p) if crate::sandbox::is_run_log(&p) => ("denied: the run log is not writable by agents".into(), true),
+                Err(e) => (e, true, Vec::new()),
+                Ok(p) if crate::sandbox::is_run_log(&p) => {
+                    ("denied: the run log is not writable by agents".into(), true, Vec::new())
+                }
                 Ok(p) => {
                     let (base, content) = (base.to_path_buf(), s("content"));
                     let wrote = tokio::task::spawn_blocking(move || {
@@ -179,9 +182,9 @@ impl AgentTools {
                     })
                     .await;
                     match wrote {
-                        Ok(Ok(())) => ("written".to_string(), false),
-                        Ok(Err(e)) => (format!("write failed: {e}"), true),
-                        Err(e) => (format!("write failed: {e}"), true),
+                        Ok(Ok(())) => ("written".to_string(), false, Vec::new()),
+                        Ok(Err(e)) => (format!("write failed: {e}"), true, Vec::new()),
+                        Err(e) => (format!("write failed: {e}"), true, Vec::new()),
                     }
                 }
             },
@@ -189,14 +192,17 @@ impl AgentTools {
                 run_cmd(&["sh".to_string(), "-c".to_string(), s("command")], base, None, SHELL_TIMEOUT_SECS, &self.sandbox).await
             }
             ToolImpl::Function(f) => run_cmd(&f.run, base, Some(canonical(args)), f.timeout_secs, &self.sandbox).await,
-            ToolImpl::Mcp { slot, .. } => mcp.call(*slot, name, args).await.unwrap_or_else(|e| (format!("{e:#}"), true)),
+            ToolImpl::Mcp { slot, .. } => mcp
+                .call(*slot, name, args)
+                .await
+                .unwrap_or_else(|e| (format!("{e:#}"), true, Vec::new())),
         };
-        Ok(result(output, is_error, approved_by))
+        Ok(result(output, is_error, approved_by, &net_events))
     }
 }
 
-fn result(output: String, is_error: bool, approved_by: &str) -> Value {
-    json!({"output": output, "is_error": is_error, "approved_by": approved_by})
+fn result(output: String, is_error: bool, approved_by: &str, net_events: &[NetEvent]) -> Value {
+    json!({"output": output, "is_error": is_error, "approved_by": approved_by, "net_events": net_events})
 }
 
 /// Reads a regular file, at most `OUTPUT_CAP` bytes. A FIFO or device would hang the run, and a huge file would flood

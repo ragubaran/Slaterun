@@ -12,7 +12,7 @@ fn sbpl_quote_escapes_quotes_and_rejects_control_chars() {
 
     let dir = tempfile::tempdir().unwrap();
     let off = SandboxCfg { fs: SandboxFs::Off, net: SandboxNet::Allow, ..Default::default() };
-    let prof_off = seatbelt_profile(dir.path(), &off).unwrap();
+    let prof_off = seatbelt_profile(dir.path(), &off, None).unwrap();
     assert!(prof_off.contains("(allow file-write*)") && prof_off.contains("(allow network*)"));
 
     let ws = SandboxCfg {
@@ -21,8 +21,16 @@ fn sbpl_quote_escapes_quotes_and_rejects_control_chars() {
         writable: vec![PathBuf::from("nonexistent_subdir/nested")],
         ..Default::default()
     };
-    let prof_ws = seatbelt_profile(dir.path(), &ws).unwrap();
+    let prof_ws = seatbelt_profile(dir.path(), &ws, None).unwrap();
     assert!(prof_ws.contains("nonexistent_subdir/nested") && !prof_ws.contains("(allow network*)"));
+
+    let proxy = SandboxCfg { net: SandboxNet::Proxy, ..Default::default() };
+    let prof_proxy = seatbelt_profile(dir.path(), &proxy, Some(54321)).unwrap();
+    assert!(
+        prof_proxy.contains("(allow network-outbound (remote ip \"localhost:54321\"))"),
+        "{prof_proxy}"
+    );
+    assert!(!prof_proxy.contains("(allow network*)\n"), "proxy mode must not also allow unrestricted network");
 }
 
 #[cfg(target_os = "linux")]
@@ -53,7 +61,7 @@ fn linux_apply_landlock_and_seccomp_in_subprocess() {
         writable.push(CString::new("/dev/null").unwrap());
     }
 
-    unsafe { linux::apply(&root, &writable, SandboxFs::WorkspaceWrite, SandboxNet::Deny) }.unwrap();
+    unsafe { linux::apply(&root, &writable, SandboxFs::WorkspaceWrite, SandboxNet::Deny, None) }.unwrap();
     let denied_file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).open("/etc/slaterun_denied_test");
     assert!(denied_file.is_err(), "Landlock should block writing to /etc");
     let sock = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
@@ -61,6 +69,53 @@ fn linux_apply_landlock_and_seccomp_in_subprocess() {
     // io_uring can open sockets without calling socket(2), so its setup call is refused too (number 425 on both arches).
     let rc = unsafe { libc::syscall(425 as libc::c_long, 1u32, std::ptr::null_mut::<u8>()) };
     assert!(rc < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EACCES), "io_uring_setup must be refused");
+}
+
+/// `sandbox.net: proxy` on a real process: TCP `connect()` works to the one port passed in, is refused
+/// (`EACCES`, from Landlock) to any other port, and `socket(AF_INET, SOCK_DGRAM)` (UDP) is refused too
+/// (`EACCES`, from seccomp — Landlock's network rule does not cover UDP).
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_apply_net_proxy_restricts_connect_to_the_one_port_in_subprocess() {
+    use std::net::TcpListener;
+
+    if std::env::var_os("SLATERUN_SANDBOX_CHILD").is_none() {
+        // Two loopback listeners the parent keeps bound: the child must reach only the "allowed" one. The
+        // child's connect to `other` is refused at the Landlock layer, before any SYN reaches this process,
+        // so `other` never needs (and must not try) to accept a connection — only `allowed` does.
+        let allowed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let other = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (allowed_port, other_port) = (allowed.local_addr().unwrap().port(), other.local_addr().unwrap().port());
+        let h1 = std::thread::spawn(move || allowed.accept());
+
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "sandbox::tests::linux_apply_net_proxy_restricts_connect_to_the_one_port_in_subprocess", "--nocapture"])
+            .env("SLATERUN_SANDBOX_CHILD", "1")
+            .env("SLATERUN_TEST_ALLOWED_PORT", allowed_port.to_string())
+            .env("SLATERUN_TEST_OTHER_PORT", other_port.to_string())
+            .status()
+            .unwrap();
+        assert!(status.success(), "sandbox child failed: {status}");
+        let _ = h1.join();
+        drop(other);
+        return;
+    }
+
+    let allowed_port: u16 = std::env::var("SLATERUN_TEST_ALLOWED_PORT").unwrap().parse().unwrap();
+    let other_port: u16 = std::env::var("SLATERUN_TEST_OTHER_PORT").unwrap().parse().unwrap();
+
+    let root = std::ffi::CString::new("/").unwrap();
+    unsafe { linux::apply(&root, &[], SandboxFs::Off, SandboxNet::Proxy, Some(allowed_port)) }.unwrap();
+
+    use std::net::TcpStream;
+    TcpStream::connect(("127.0.0.1", allowed_port)).expect("connect to the allowed port must succeed");
+    let err = TcpStream::connect(("127.0.0.1", other_port)).expect_err("connect to any other port must be refused");
+    assert_eq!(err.raw_os_error(), Some(libc::EACCES), "{err}");
+
+    let udp = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0) };
+    assert!(udp < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EACCES), "UDP must still be refused");
+    let unix = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+    assert!(unix >= 0, "a non-INET socket must still be allowed: {}", io::Error::last_os_error());
 }
 
 /// Runs the `net: deny` program over a synthetic `seccomp_data` (syscall number, arch, first argument). It uses the
@@ -115,12 +170,12 @@ async fn env_scrubbing_strips_unlisted_vars_and_forwards_allowlist() {
     let dir = tempfile::tempdir().unwrap();
 
     let default_sb = SandboxCfg::default();
-    let (out, err) = run_cmd(&sh("printf '%s' \"${CARGO_MANIFEST_DIR:-}\""), dir.path(), None, 5, &default_sb).await;
+    let (out, err, _) = run_cmd(&sh("printf '%s' \"${CARGO_MANIFEST_DIR:-}\""), dir.path(), None, 5, &default_sb).await;
     assert!(!err, "{out}");
     assert_eq!(out, "", "unlisted env var leaked into sandboxed child");
 
     let allowed_sb = SandboxCfg { env: vec!["CARGO_MANIFEST_DIR".into()], ..Default::default() };
-    let (out, err) = run_cmd(&sh("printf '%s' \"${CARGO_MANIFEST_DIR:-}\""), dir.path(), None, 5, &allowed_sb).await;
+    let (out, err, _) = run_cmd(&sh("printf '%s' \"${CARGO_MANIFEST_DIR:-}\""), dir.path(), None, 5, &allowed_sb).await;
     assert!(!err, "{out}");
     assert_eq!(out, expected);
 }
@@ -136,26 +191,26 @@ async fn workspace_write_and_read_only_enforce_filesystem_boundaries() {
 
     let sb = SandboxCfg::default(); // fs: workspace-write, net: deny
     // Writing inside workspace succeeds.
-    let (out, err) = run_cmd(&sh("echo ok > inside.txt"), ws.path(), None, 5, &sb).await;
+    let (out, err, _) = run_cmd(&sh("echo ok > inside.txt"), ws.path(), None, 5, &sb).await;
     assert!(!err, "{out}");
     assert_eq!(std::fs::read_to_string(ws.path().join("inside.txt")).unwrap().trim(), "ok");
 
     // Writing outside workspace (and outside /tmp) is blocked by the OS sandbox.
     let victim = outside.path().join("pwned.txt");
     let cmd = format!("echo bad > '{}'", victim.display());
-    let (_out, err) = run_cmd(&sh(&cmd), ws.path(), None, 5, &sb).await;
+    let (_out, err, _) = run_cmd(&sh(&cmd), ws.path(), None, 5, &sb).await;
     assert!(err, "write outside workspace should have failed");
     assert!(!victim.exists(), "sandbox allowed creating {}", victim.display());
 
     // Adding `outside` to `sandbox.writable` allows writing there.
     let extra_sb = SandboxCfg { writable: vec![outside.path().to_path_buf()], ..Default::default() };
-    let (out, err) = run_cmd(&sh(&cmd), ws.path(), None, 5, &extra_sb).await;
+    let (out, err, _) = run_cmd(&sh(&cmd), ws.path(), None, 5, &extra_sb).await;
     assert!(!err, "{out}");
     assert!(victim.exists());
 
     // `fs: read-only` blocks writing even inside the workspace itself.
     let ro_sb = SandboxCfg { fs: SandboxFs::ReadOnly, ..Default::default() };
-    let (_out, err) = run_cmd(&sh("echo nope > ro.txt"), ws.path(), None, 5, &ro_sb).await;
+    let (_out, err, _) = run_cmd(&sh("echo nope > ro.txt"), ws.path(), None, 5, &ro_sb).await;
     assert!(err, "write in read-only sandbox should have failed");
     assert!(!ws.path().join("ro.txt").exists());
 }
@@ -188,7 +243,7 @@ sys.exit(3)
 "#
         .into(),
     ];
-    let (out, err) = run_cmd(&py, dir.path(), None, 5, &SandboxCfg::default()).await;
+    let (out, err, _) = run_cmd(&py, dir.path(), None, 5, &SandboxCfg::default()).await;
     assert!(!err && out.trim() == "blocked-by-sandbox", "net:deny did not block socket: {out}");
 }
 
@@ -196,7 +251,7 @@ sys.exit(3)
 fn seatbelt_denies_writes_to_the_run_log_after_the_allow_rules() {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("slaterun.db");
-    let profile = seatbelt_profile_for(dir.path(), &SandboxCfg::default(), std::slice::from_ref(&log)).unwrap();
+    let profile = seatbelt_profile_for(dir.path(), &SandboxCfg::default(), std::slice::from_ref(&log), None).unwrap();
     let allow = profile.find("(allow file-write* (subpath").expect("workspace allow rule");
     let deny = profile.find(&format!("(deny file-write* (literal {}))", sbpl_quote(&log).unwrap())).expect("run log deny rule");
     assert!(deny > allow, "later rules win in Seatbelt, so the deny must come last:\n{profile}");
@@ -206,7 +261,7 @@ fn seatbelt_denies_writes_to_the_run_log_after_the_allow_rules() {
 fn seatbelt_refuses_to_rename_the_directories_that_hold_the_run_log() {
     let dir = tempfile::tempdir().unwrap();
     let log = PathBuf::from("/work/runs/slaterun.db");
-    let profile = seatbelt_profile_for(dir.path(), &SandboxCfg::default(), &[log]).unwrap();
+    let profile = seatbelt_profile_for(dir.path(), &SandboxCfg::default(), &[log], None).unwrap();
     for d in ["/work/runs", "/work"] {
         assert!(profile.contains(&format!("(deny file-write-unlink (literal \"{d}\"))")), "{d}:\n{profile}");
     }
@@ -221,7 +276,7 @@ fn seatbelt_blocks_moving_the_directory_that_holds_the_run_log() {
     std::fs::create_dir(root.join("runs")).unwrap();
     let log = root.join("runs/slaterun.db");
     std::fs::write(&log, "log").unwrap();
-    let profile = seatbelt_profile_for(&root, &SandboxCfg::default(), std::slice::from_ref(&log)).unwrap();
+    let profile = seatbelt_profile_for(&root, &SandboxCfg::default(), std::slice::from_ref(&log), None).unwrap();
     // Moving the directory would put the log at a path the literal deny rule does not match.
     let script = "mv runs moved; echo forged >> moved/slaterun.db; echo forged >> runs/slaterun.db";
     std::process::Command::new("/usr/bin/sandbox-exec")
@@ -245,7 +300,7 @@ async fn sandboxed_commands_cannot_hard_link_outside_files_into_the_workspace() 
     }
     let dir = tempfile::tempdir().unwrap();
     let script = "ln /etc/hosts alias.txt 2>/dev/null; if [ -e alias.txt ]; then echo linked; else echo refused; fi";
-    let (out, _) = run_cmd(&sh(script), dir.path(), None, 5, &SandboxCfg::default()).await;
+    let (out, _, _) = run_cmd(&sh(script), dir.path(), None, 5, &SandboxCfg::default()).await;
     assert_eq!(out.trim(), "refused", "an outside file was hard-linked into the workspace");
 }
 

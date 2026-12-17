@@ -20,7 +20,7 @@ pub struct Ctx<'a> {
     pub run_id: &'a str,
     pub providers: &'a Providers,
     pub client: &'a reqwest::Client,
-    pub mcp: &'a Mcp,
+    pub mcp: &'a mut Mcp,
     pub effects: Effects,
     pub budget: Budget,
     pub loops: LoopDetector,
@@ -117,6 +117,17 @@ pub fn read_entry(board: &Board, agent: &AgentCfg, trigger: &Entry, args: &Value
 }
 
 /// Validates and writes one entry; a rejection is recorded and returned as an error result.
+/// Appends one `net.request` event per entry of `net_events` (a recorded `tool.call`/`script.run` result's
+/// `net_events` array, or `Value::Null` if there weren't any). These are informational, outside the effect
+/// hash: a recorded result replays its `net_events` unchanged along with everything else it holds, so replay
+/// logs the same events the original live run did.
+fn log_net_events(log: &Log, run_id: &str, agent: &str, net_events: &Value) -> Result<()> {
+    for e in net_events.as_array().into_iter().flatten() {
+        log.append(run_id, "net.request", Some(agent), e.clone())?;
+    }
+    Ok(())
+}
+
 pub fn post(ctx: &mut Ctx<'_>, writer: &str, agent: &AgentCfg, args: &Value) -> Result<(String, bool)> {
     let kind = args["kind"].as_str().unwrap_or_default();
     let check = if agent.writes.iter().any(|k| k == kind) {
@@ -140,7 +151,7 @@ pub async fn model_step(
     tools: &AgentTools,
     trigger: &Entry,
 ) -> Result<StepEnd> {
-    let (cfg, log, run_id, client, providers, mcp) = (ctx.cfg, ctx.log, ctx.run_id, ctx.client, ctx.providers, ctx.mcp);
+    let (cfg, log, run_id, client, providers) = (ctx.cfg, ctx.log, ctx.run_id, ctx.client, ctx.providers);
     let model = agent.model.as_deref().unwrap_or_default();
     let (provider, model_id) = providers.get(model)?;
     let price = cfg.models.get(model);
@@ -189,6 +200,7 @@ pub async fn model_step(
                 let base = cfg.base_dir.as_path();
                 let (n, a) = (&call.name, &call.args);
                 let request = json!({"tool": call.name, "args": call.args});
+                let mcp = &mut *ctx.mcp;
                 let (key, res) = ctx
                     .effects
                     .run(log, run_id, "tool.call", Some(name), request, move || tools.exec(mcp, base, n, a))
@@ -196,6 +208,7 @@ pub async fn model_step(
                 if let Err(why) = ctx.loops.observe(name, &key, &res, agent.loop_threshold) {
                     return Ok(StepEnd::Loop(why));
                 }
+                log_net_events(log, run_id, name, &res["net_events"])?;
                 (res["output"].as_str().unwrap_or_default().to_string(), res["is_error"].as_bool().unwrap_or(true))
             };
             msgs.push(Msg::ToolResult { id: call.id.clone(), output, is_error });
@@ -215,13 +228,14 @@ pub async fn script_step(ctx: &mut Ctx<'_>, name: &str, agent: &AgentCfg, trigge
     let (key, res) = ctx
         .effects
         .run(log, run_id, "script.run", Some(name), request, move || async move {
-            let (output, is_error) = run_cmd(cmd, base, Some(stdin), timeout, &sb).await;
-            Ok::<Value, anyhow::Error>(json!({"output": output, "is_error": is_error}))
+            let (output, is_error, net_events) = run_cmd(cmd, base, Some(stdin), timeout, &sb).await;
+            Ok::<Value, anyhow::Error>(json!({"output": output, "is_error": is_error, "net_events": net_events}))
         })
         .await?;
     if let Err(why) = ctx.loops.observe(name, &key, &res, agent.loop_threshold) {
         return Ok(StepEnd::Loop(why));
     }
+    log_net_events(log, run_id, name, &res["net_events"])?;
     if res["is_error"].as_bool().unwrap_or(true) {
         log.append(run_id, "script.error", Some(name), json!({"output": res["output"]}))?;
         return Ok(StepEnd::Done);

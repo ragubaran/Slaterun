@@ -129,14 +129,14 @@ run:
     let run_id = log.start_run(yaml, None).unwrap();
     let providers = Providers::new(&cfg);
     let client = reqwest::Client::new();
-    let mcp = Mcp::default();
+    let mut mcp = Mcp::default();
     let mut ctx = Ctx {
         cfg: &cfg,
         log: &log,
         run_id: &run_id,
         providers: &providers,
         client: &client,
-        mcp: &mcp,
+        mcp: &mut mcp,
         effects: Effects::new(Mode::Live),
         budget: Budget::new(&cfg.run.budget),
         loops: LoopDetector::default(),

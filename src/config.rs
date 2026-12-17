@@ -81,6 +81,8 @@ pub enum SandboxNet {
     #[default]
     Deny,
     Allow,
+    /// Reach only the hosts in `net_allow`, through a loopback proxy the runtime starts for the child.
+    Proxy,
 }
 
 impl std::fmt::Display for SandboxNet {
@@ -88,21 +90,76 @@ impl std::fmt::Display for SandboxNet {
         match self {
             SandboxNet::Deny => f.write_str("deny"),
             SandboxNet::Allow => f.write_str("allow"),
+            SandboxNet::Proxy => f.write_str("proxy"),
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+/// One `sandbox.net_allow` entry: a bare host, or a host with the ports it may be reached on.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum NetAllow {
+    Host(String),
+    Rule {
+        host: String,
+        #[serde(default)]
+        ports: Vec<u16>,
+    },
+}
+
+impl NetAllow {
+    pub fn host(&self) -> &str {
+        match self {
+            NetAllow::Host(h) | NetAllow::Rule { host: h, .. } => h,
+        }
+    }
+    pub fn ports(&self) -> &[u16] {
+        match self {
+            NetAllow::Host(_) => &[],
+            NetAllow::Rule { ports, .. } => ports,
+        }
+    }
+}
+
+fn net_default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SandboxCfg {
     #[serde(default)]
     pub fs: SandboxFs,
     #[serde(default)]
     pub net: SandboxNet,
+    /// Hosts reachable when `net: proxy`. Ignored otherwise.
+    #[serde(default)]
+    pub net_allow: Vec<NetAllow>,
+    /// Block loopback, link-local, RFC 1918 and the cloud metadata address even if `net_allow` names them,
+    /// checked against the address actually resolved (so DNS rebinding cannot bypass it).
+    #[serde(default = "net_default_true")]
+    pub net_deny_private: bool,
+    /// Record a `net.request` event per connect attempt.
+    #[serde(default = "net_default_true")]
+    pub net_log: bool,
     #[serde(default)]
     pub env: Vec<String>,
     #[serde(default)]
     pub writable: Vec<PathBuf>,
+}
+
+impl Default for SandboxCfg {
+    fn default() -> Self {
+        Self {
+            fs: SandboxFs::default(),
+            net: SandboxNet::default(),
+            net_allow: Vec::new(),
+            net_deny_private: true,
+            net_log: true,
+            env: Vec::new(),
+            writable: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize)]
@@ -280,6 +337,18 @@ fn validate_sandbox(scope: &str, sb: &SandboxCfg, errs: &mut Vec<String>) {
     for p in &sb.writable {
         if p.as_os_str().is_empty() {
             errs.push(format!("{scope}: `writable` path must not be empty"));
+        }
+    }
+    if !sb.net_allow.is_empty() && sb.net != SandboxNet::Proxy {
+        errs.push(format!("{scope}: `net_allow` only applies when `net: proxy`"));
+    }
+    for rule in &sb.net_allow {
+        let host = rule.host();
+        if host.is_empty() || host.chars().any(char::is_whitespace) || host.contains('/') {
+            errs.push(format!("{scope}: invalid `net_allow` host `{host}`"));
+        }
+        if rule.ports().contains(&0) {
+            errs.push(format!("{scope}: `net_allow` port must be 1-65535, got 0 for `{host}`"));
         }
     }
 }

@@ -10,6 +10,7 @@ pub mod effects;
 pub mod log;
 pub mod loops;
 pub mod mcp;
+pub mod netproxy;
 pub mod provider;
 pub mod sandbox;
 pub mod scheduler;
