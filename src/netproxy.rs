@@ -83,6 +83,7 @@ pub fn is_private(ip: IpAddr) -> bool {
             v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
+                || is_special_purpose_v6(v6)
                 || (v6.segments()[0] & 0xfe00) == 0xfc00 // fc00::/7, unique local
                 || (v6.segments()[0] & 0xffc0) == 0xfe80 // fe80::/10, link-local
                 || (v6.segments()[0] & 0xffc0) == 0xfec0 // fec0::/10, deprecated site-local
@@ -100,12 +101,22 @@ fn is_private_v4(v4: Ipv4Addr) -> bool {
         || v4.octets()[0] == 0 // 0.0.0.0/8, "this network"
         || v4.octets()[0] >= 240 // 240.0.0.0/4, reserved
         || v4 == Ipv4Addr::new(169, 254, 169, 254)
-        || (v4.octets()[0] == 100 && (64..=127).contains(&v4.octets()[1]))
+        || (v4.octets()[0] == 100 && (64..=127).contains(&v4.octets()[1])) // 100.64.0.0/10, CGNAT
+        || (v4.octets()[0] == 198 && (18..=19).contains(&v4.octets()[1])) // 198.18.0.0/15, benchmarking
+}
+
+/// True for the whole NAT64 (`64:ff9b::/32`, both the well-known `/96` and the RFC 8215 local-use prefixes,
+/// which embed an IPv4 address at varying bit offsets we do not try to extract) and Teredo (`2001::/32`)
+/// ranges: both exist to carry an IPv4 address or tunnel traffic for a locally-reachable host, so the safe
+/// default is to refuse the whole range rather than parse out and re-check just the one embedding we handle.
+fn is_special_purpose_v6(v6: Ipv6Addr) -> bool {
+    let s = v6.segments();
+    (s[0] == 0x0064 && s[1] == 0xff9b) || (s[0] == 0x2001 && s[1] == 0)
 }
 
 /// An IPv4 address embedded in a non-mapped IPv6 address: the deprecated IPv4-compatible form (`::a.b.c.d`,
-/// top 96 bits zero), 6to4 (`2002::/16`, embedded in bits 16-48) and NAT64 (`64:ff9b::/96`, embedded in the
-/// low 32 bits). DNS can hand a sandboxed child any of these just as easily as a plain private address.
+/// top 96 bits zero) and 6to4 (`2002::/16`, embedded in bits 16-48). Both always carry the IPv4 address at a
+/// fixed bit offset, so it is checked instead of blanket-denying the whole prefix.
 fn embedded_v4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
     let s = v6.segments();
     let v4_from = |hi: u16, lo: u16| Ipv4Addr::from(((hi as u32) << 16) | lo as u32);
@@ -113,8 +124,6 @@ fn embedded_v4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
         Some(v4_from(s[6], s[7]))
     } else if s[0] == 0x2002 {
         Some(v4_from(s[1], s[2]))
-    } else if s[0] == 0x0064 && s[1] == 0xff9b && s[2..6] == [0, 0, 0, 0] {
-        Some(v4_from(s[6], s[7]))
     } else {
         None
     }
@@ -150,7 +159,11 @@ impl NetProxy {
                 let Ok((stream, _)) = listener.accept().await else { break };
                 let policy = policy.clone();
                 let tx = tx.clone();
-                conns_for_loop.lock().unwrap().spawn(async move {
+                let mut conns = conns_for_loop.lock().unwrap();
+                // Reap finished connections before adding one, so a long-running proxy does not pile up
+                // completed-but-unjoined entries in the set.
+                while conns.try_join_next().is_some() {}
+                conns.spawn(async move {
                     let _ = handle_conn(stream, &policy, &tx).await;
                 });
             }

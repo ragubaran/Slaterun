@@ -44,6 +44,7 @@ fn private_and_loopback_addresses_are_blocked() {
         "0.1.2.3",     // 0.0.0.0/8, not just the single unspecified address
         "240.0.0.1",   // 240.0.0.0/4, reserved
         "224.0.0.1",   // multicast
+        "198.18.0.1",  // 198.18.0.0/15, benchmarking
     ] {
         assert!(is_private(ip.parse().unwrap()), "{ip} should be private");
     }
@@ -63,9 +64,14 @@ fn private_and_loopback_addresses_are_blocked() {
     // 2002:7f00:0001::, 6to4 embedding 127.0.0.1.
     assert!(is_private(IpAddr::V6("2002:7f00:1::".parse().unwrap())), "6to4 embedding a private address");
     assert!(!is_private(IpAddr::V6("2002:0808:0808::".parse().unwrap())), "6to4 embedding a public address");
-    // 64:ff9b::7f00:1, NAT64 embedding 127.0.0.1.
-    assert!(is_private(IpAddr::V6("64:ff9b::7f00:1".parse().unwrap())), "NAT64 embedding a private address");
-    assert!(!is_private(IpAddr::V6("64:ff9b::808:808".parse().unwrap())), "NAT64 embedding a public address");
+    // 64:ff9b::/32 (NAT64, both the well-known /96 and RFC 8215 local-use prefixes) and Teredo (2001::/32)
+    // are refused outright, regardless of what they embed: both exist to reach a locally-configured or
+    // tunneled host, so there is no address within either range safe to let a sandboxed child dial.
+    assert!(is_private(IpAddr::V6("64:ff9b::7f00:1".parse().unwrap())), "NAT64 well-known prefix");
+    assert!(is_private(IpAddr::V6("64:ff9b::808:808".parse().unwrap())), "NAT64 well-known prefix, public-looking payload");
+    assert!(is_private(IpAddr::V6("64:ff9b:1::1".parse().unwrap())), "NAT64 RFC 8215 local-use prefix");
+    assert!(is_private(IpAddr::V6("2001::1".parse().unwrap())), "Teredo");
+    assert!(!is_private(IpAddr::V6("2001:db8::1".parse().unwrap())), "2001:db8::/32 is documentation-only, not Teredo");
 }
 
 #[test]
