@@ -550,12 +550,12 @@ pub(crate) mod linux {
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     const SYS_IO_URING_SETUP: u32 = 425;
 
-    /// Where a filter jump goes: the next instruction, one past it, the final deny, or the final allow.
+    /// Where a filter jump goes: the next instruction, `n` instructions ahead, the final deny, or the final allow.
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[derive(Clone, Copy)]
     enum To {
         Next,
-        Skip1,
+        Skip(u8),
         Deny,
         Allow,
     }
@@ -593,7 +593,7 @@ pub(crate) mod linux {
             let (code, k, yes, no) = STEPS[i];
             let jump = |to: To| match to {
                 To::Next => 0,
-                To::Skip1 => 1,
+                To::Skip(n) => n as usize,
                 To::Deny => n - i - 1,
                 To::Allow => n - i,
             } as u8;
@@ -617,10 +617,13 @@ pub(crate) mod linux {
         Err(io::Error::new(io::ErrorKind::Unsupported, "seccomp net:deny is only supported on x86_64 and aarch64"))
     }
 
-    /// `net: proxy`'s program: like `STEPS`, but it allows `socket(AF_INET | AF_INET6, SOCK_STREAM[|CLOEXEC][|NONBLOCK])`
-    /// instead of refusing every `AF_INET`/`AF_INET6` socket outright. Landlock restricts where that TCP socket may
-    /// `connect()` to (the proxy's port, see `apply_landlock_net_proxy`); this only needs to keep UDP and raw
-    /// sockets out, since Landlock's network rule does not cover them.
+    /// `net: proxy`'s program: like `STEPS`, but it allows `socket(AF_INET | AF_INET6, SOCK_STREAM[|CLOEXEC][|NONBLOCK],
+    /// 0 | IPPROTO_TCP)` instead of refusing every `AF_INET`/`AF_INET6` socket outright. Landlock restricts where that
+    /// socket may `connect()` to (the proxy's port, see `apply_landlock_net_proxy`), but its `NET_CONNECT_TCP` right
+    /// only governs real TCP sockets: without the protocol check below, `socket(AF_INET, SOCK_STREAM, IPPROTO_SCTP)`
+    /// (or any other stream protocol the kernel supports) would match the domain/type checks, get allowed here, and
+    /// then `connect()` anywhere, since Landlock's rule never applies to it. So every type match falls through to a
+    /// shared check of the protocol argument (args[2]) instead of jumping straight to allow.
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     const PROXY_STEPS: &[(u16, u32, To, To)] = &[
         (0x20, 4, To::Next, To::Next),                  // load arch
@@ -631,13 +634,16 @@ pub(crate) mod linux {
         (0x15, SYS_IO_URING_SETUP, To::Deny, To::Next), // io_uring can open sockets itself: refuse
         (0x15, libc::SYS_socket as u32, To::Next, To::Allow),
         (0x20, 16, To::Next, To::Next),                 // load socket domain (args[0], low word)
-        (0x15, libc::AF_INET as u32, To::Skip1, To::Next), // matched: skip the AF_INET6 check below
+        (0x15, libc::AF_INET as u32, To::Skip(1), To::Next), // matched: skip the AF_INET6 check below
         (0x15, libc::AF_INET6 as u32, To::Next, To::Allow), // neither: not an INET socket, nothing to restrict
         (0x20, 24, To::Next, To::Next),                 // load socket type (args[1], low word)
-        (0x15, libc::SOCK_STREAM as u32, To::Allow, To::Next),
-        (0x15, (libc::SOCK_STREAM | libc::SOCK_CLOEXEC) as u32, To::Allow, To::Next),
-        (0x15, (libc::SOCK_STREAM | libc::SOCK_NONBLOCK) as u32, To::Allow, To::Next),
-        (0x15, (libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK) as u32, To::Allow, To::Deny),
+        (0x15, libc::SOCK_STREAM as u32, To::Skip(3), To::Next), // match: jump to the protocol check below
+        (0x15, (libc::SOCK_STREAM | libc::SOCK_CLOEXEC) as u32, To::Skip(2), To::Next),
+        (0x15, (libc::SOCK_STREAM | libc::SOCK_NONBLOCK) as u32, To::Skip(1), To::Next),
+        (0x15, (libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK) as u32, To::Next, To::Deny),
+        (0x20, 32, To::Next, To::Next),                 // load socket protocol (args[2], low word)
+        (0x15, 0, To::Allow, To::Next),                 // 0: kernel picks the family's default (TCP for SOCK_STREAM)
+        (0x15, libc::IPPROTO_TCP as u32, To::Allow, To::Deny),
     ];
 
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -653,7 +659,7 @@ pub(crate) mod linux {
             let (code, k, yes, no) = PROXY_STEPS[i];
             let jump = |to: To| match to {
                 To::Next => 0,
-                To::Skip1 => 1,
+                To::Skip(n) => n as usize,
                 To::Deny => n - i - 1,
                 To::Allow => n - i,
             } as u8;

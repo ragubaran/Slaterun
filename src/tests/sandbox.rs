@@ -143,6 +143,57 @@ fn seccomp_verdict(arch: u32, nr: u32, arg0: u32) -> u32 {
     }
 }
 
+/// Same as `seccomp_verdict`, but over `net_proxy_filter()` and also feeding `args[1]` (offset 24, socket type)
+/// and `args[2]` (offset 32, socket protocol).
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+fn proxy_seccomp_verdict(arch: u32, nr: u32, arg0: u32, arg1: u32, arg2: u32) -> u32 {
+    let filter = linux::net_proxy_filter();
+    let data = |offset: u32| match offset {
+        0 => nr,
+        4 => arch,
+        16 => arg0,
+        24 => arg1,
+        32 => arg2,
+        o => panic!("unexpected load at offset {o}"),
+    };
+    let (mut acc, mut pc) = (0u32, 0usize);
+    loop {
+        let i = &filter[pc];
+        pc += 1;
+        match i.code {
+            0x20 => acc = data(i.k),
+            0x15 => pc += usize::from(if acc == i.k { i.jt } else { i.jf }),
+            0x45 => pc += usize::from(if acc & i.k != 0 { i.jt } else { i.jf }),
+            0x06 => return i.k,
+            c => panic!("unexpected opcode {c:#x}"),
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[test]
+fn seccomp_proxy_filter_only_allows_tcp_stream_sockets() {
+    use linux::{ALLOW, DENY, EXPECTED_ARCH};
+    let socket = libc::SYS_socket as u32;
+    let stream = libc::SOCK_STREAM as u32;
+
+    assert_eq!(proxy_seccomp_verdict(EXPECTED_ARCH, socket, libc::AF_INET as u32, stream, 0), ALLOW);
+    assert_eq!(proxy_seccomp_verdict(EXPECTED_ARCH, socket, libc::AF_INET as u32, stream, libc::IPPROTO_TCP as u32), ALLOW);
+    assert_eq!(
+        proxy_seccomp_verdict(EXPECTED_ARCH, socket, libc::AF_INET6 as u32, stream | libc::SOCK_CLOEXEC as u32, 0),
+        ALLOW
+    );
+    // A stream protocol other than TCP (e.g. SCTP) matches the domain/type checks but must still be denied:
+    // Landlock's `NET_CONNECT_TCP` right does not cover it, so allowing the socket would be an unrestricted bypass.
+    assert_eq!(
+        proxy_seccomp_verdict(EXPECTED_ARCH, socket, libc::AF_INET as u32, stream, libc::IPPROTO_SCTP as u32),
+        DENY,
+        "a non-TCP stream protocol must be denied"
+    );
+    assert_eq!(proxy_seccomp_verdict(EXPECTED_ARCH, socket, libc::AF_INET as u32, libc::SOCK_DGRAM as u32, 0), DENY, "UDP");
+    assert_eq!(proxy_seccomp_verdict(EXPECTED_ARCH, socket, libc::AF_UNIX as u32, stream, 0), ALLOW, "non-INET is untouched");
+}
+
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[test]
 fn seccomp_net_filter_refuses_sockets_io_uring_and_other_abis() {

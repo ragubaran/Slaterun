@@ -33,7 +33,17 @@ fn exact_and_wildcard_host_matching() {
 #[test]
 fn private_and_loopback_addresses_are_blocked() {
     for ip in [
-        "127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.169.254", "169.254.1.1", "100.64.0.1", "0.0.0.0",
+        "127.0.0.1",
+        "10.1.2.3",
+        "172.16.0.1",
+        "192.168.1.1",
+        "169.254.169.254",
+        "169.254.1.1",
+        "100.64.0.1",
+        "0.0.0.0",
+        "0.1.2.3",     // 0.0.0.0/8, not just the single unspecified address
+        "240.0.0.1",   // 240.0.0.0/4, reserved
+        "224.0.0.1",   // multicast
     ] {
         assert!(is_private(ip.parse().unwrap()), "{ip} should be private");
     }
@@ -43,9 +53,19 @@ fn private_and_loopback_addresses_are_blocked() {
     assert!(is_private(IpAddr::V6(Ipv6Addr::LOCALHOST)));
     assert!(is_private(IpAddr::V6("fc00::1".parse().unwrap())), "unique local");
     assert!(is_private(IpAddr::V6("fe80::1".parse().unwrap())), "link-local");
+    assert!(is_private(IpAddr::V6("fec0::1".parse().unwrap())), "deprecated site-local");
+    assert!(is_private(IpAddr::V6("ff02::1".parse().unwrap())), "multicast");
     assert!(!is_private(IpAddr::V6("2001:4860:4860::8888".parse().unwrap())), "public IPv6 (Google DNS)");
     // ::ffff:127.0.0.1, an IPv4 address mapped into IPv6, must be caught via the embedded address.
     assert!(is_private(IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped())));
+    // ::7f00:1, the deprecated IPv4-compatible form of 127.0.0.1.
+    assert!(is_private(IpAddr::V6("::127.0.0.1".parse().unwrap())), "IPv4-compatible");
+    // 2002:7f00:0001::, 6to4 embedding 127.0.0.1.
+    assert!(is_private(IpAddr::V6("2002:7f00:1::".parse().unwrap())), "6to4 embedding a private address");
+    assert!(!is_private(IpAddr::V6("2002:0808:0808::".parse().unwrap())), "6to4 embedding a public address");
+    // 64:ff9b::7f00:1, NAT64 embedding 127.0.0.1.
+    assert!(is_private(IpAddr::V6("64:ff9b::7f00:1".parse().unwrap())), "NAT64 embedding a private address");
+    assert!(!is_private(IpAddr::V6("64:ff9b::808:808".parse().unwrap())), "NAT64 embedding a public address");
 }
 
 #[test]
@@ -127,6 +147,26 @@ async fn deny_private_blocks_an_allow_listed_host_that_resolves_to_a_loopback_ad
     let mut resp = [0u8; 64];
     let n = client.read(&mut resp).await.unwrap();
     assert!(String::from_utf8_lossy(&resp[..n]).starts_with("HTTP/1.1 403"), "{:?}", &resp[..n]);
+}
+
+#[tokio::test]
+async fn dropping_the_proxy_aborts_an_established_tunnel() {
+    let (echo_port, _server) = echo_server().await;
+    let policy = NetPolicy { allow: vec![rule_ports("127.0.0.1", &[echo_port])], deny_private: false };
+    let proxy = NetProxy::start(policy).await.unwrap();
+
+    let mut client = TcpStream::connect(("127.0.0.1", proxy.port)).await.unwrap();
+    client.write_all(format!("CONNECT 127.0.0.1:{echo_port} HTTP/1.1\r\n\r\n").as_bytes()).await.unwrap();
+    let mut resp = [0u8; 64];
+    let n = client.read(&mut resp).await.unwrap();
+    assert!(String::from_utf8_lossy(&resp[..n]).starts_with("HTTP/1.1 200"), "{:?}", &resp[..n]);
+
+    // Dropping the proxy must abort the still-running copy_bidirectional task for this tunnel too, not
+    // just stop the accept loop: the client's end of the connection should close shortly after.
+    drop(proxy);
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let mut buf = [0u8; 8];
+    assert_eq!(client.read(&mut buf).await.unwrap(), 0, "connection should be closed once the proxy is dropped");
 }
 
 #[tokio::test]

@@ -11,12 +11,19 @@
 
 use crate::config::NetAllow;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
+
+/// A request line longer than this (no `\n` found yet) closes the connection instead of growing memory
+/// without bound; a real HTTP proxy request line is a few hundred bytes at most.
+const MAX_REQUEST_LINE: usize = 8192;
+/// How long a client gets to finish sending its request line before the connection is dropped.
+const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// One connect attempt, recorded as a `net.request` event. The caller drains `NetProxy::events` and appends
 /// each to the log itself, rather than this module writing to the log from a spawned task: `Log` is written
@@ -64,27 +71,52 @@ impl NetPolicy {
 
 /// True for addresses a sandboxed child must never reach, even through an allowed host name: loopback,
 /// link-local, the private ranges (RFC 1918), CGNAT (RFC 6598), the cloud metadata address, and their IPv6
-/// equivalents. Checked against the address actually dialed, so DNS rebinding cannot bypass it.
+/// equivalents (including addresses that carry an IPv4 address embedded in them: mapped, compatible, 6to4
+/// and NAT64). Checked against the address actually dialed, so DNS rebinding cannot bypass it.
 pub fn is_private(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => {
-            v4.is_loopback()
-                || v4.is_link_local()
-                || v4.is_private()
-                || v4.is_broadcast()
-                || v4.is_unspecified()
-                || v4 == Ipv4Addr::new(169, 254, 169, 254)
-                || (v4.octets()[0] == 100 && (64..=127).contains(&v4.octets()[1]))
-        }
+        IpAddr::V4(v4) => is_private_v4(v4),
         IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                return is_private(IpAddr::V4(v4));
+            if let Some(v4) = v6.to_ipv4_mapped().or_else(|| embedded_v4(v6)) {
+                return is_private_v4(v4);
             }
             v6.is_loopback()
                 || v6.is_unspecified()
+                || v6.is_multicast()
                 || (v6.segments()[0] & 0xfe00) == 0xfc00 // fc00::/7, unique local
                 || (v6.segments()[0] & 0xffc0) == 0xfe80 // fe80::/10, link-local
+                || (v6.segments()[0] & 0xffc0) == 0xfec0 // fec0::/10, deprecated site-local
         }
+    }
+}
+
+fn is_private_v4(v4: Ipv4Addr) -> bool {
+    v4.is_loopback()
+        || v4.is_link_local()
+        || v4.is_private()
+        || v4.is_broadcast()
+        || v4.is_unspecified()
+        || v4.is_multicast()
+        || v4.octets()[0] == 0 // 0.0.0.0/8, "this network"
+        || v4.octets()[0] >= 240 // 240.0.0.0/4, reserved
+        || v4 == Ipv4Addr::new(169, 254, 169, 254)
+        || (v4.octets()[0] == 100 && (64..=127).contains(&v4.octets()[1]))
+}
+
+/// An IPv4 address embedded in a non-mapped IPv6 address: the deprecated IPv4-compatible form (`::a.b.c.d`,
+/// top 96 bits zero), 6to4 (`2002::/16`, embedded in bits 16-48) and NAT64 (`64:ff9b::/96`, embedded in the
+/// low 32 bits). DNS can hand a sandboxed child any of these just as easily as a plain private address.
+fn embedded_v4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
+    let s = v6.segments();
+    let v4_from = |hi: u16, lo: u16| Ipv4Addr::from(((hi as u32) << 16) | lo as u32);
+    if s[0..6] == [0, 0, 0, 0, 0, 0] {
+        Some(v4_from(s[6], s[7]))
+    } else if s[0] == 0x2002 {
+        Some(v4_from(s[1], s[2]))
+    } else if s[0] == 0x0064 && s[1] == 0xff9b && s[2..6] == [0, 0, 0, 0] {
+        Some(v4_from(s[6], s[7]))
+    } else {
+        None
     }
 }
 
@@ -92,11 +124,15 @@ pub struct NetProxy {
     pub port: u16,
     events: UnboundedReceiver<NetEvent>,
     handle: JoinHandle<()>,
+    /// Every spawned per-connection task, so dropping the proxy stops in-flight connections too, not just
+    /// the accept loop: a hung or still-copying connection would otherwise run forever after `Drop`.
+    conns: Arc<Mutex<JoinSet<()>>>,
 }
 
 impl Drop for NetProxy {
     fn drop(&mut self) {
         self.handle.abort();
+        self.conns.lock().unwrap().abort_all();
     }
 }
 
@@ -107,17 +143,19 @@ impl NetProxy {
         let port = listener.local_addr()?.port();
         let policy = Arc::new(policy);
         let (tx, events) = mpsc::unbounded_channel();
+        let conns: Arc<Mutex<JoinSet<()>>> = Arc::new(Mutex::new(JoinSet::new()));
+        let conns_for_loop = conns.clone();
         let handle = tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else { break };
                 let policy = policy.clone();
                 let tx = tx.clone();
-                tokio::spawn(async move {
+                conns_for_loop.lock().unwrap().spawn(async move {
                     let _ = handle_conn(stream, &policy, &tx).await;
                 });
             }
         });
-        Ok(Self { port, events, handle })
+        Ok(Self { port, events, handle, conns })
     }
 
     /// Every `net.request` event recorded since the last call. Call after the sandboxed command finishes so no
@@ -131,14 +169,12 @@ impl NetProxy {
     }
 }
 
-async fn handle_conn(stream: TcpStream, policy: &NetPolicy, events: &UnboundedSender<NetEvent>) -> io::Result<()> {
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    if reader.read_line(&mut line).await? == 0 {
-        return Ok(());
-    }
-    let buffered = reader.buffer().to_vec();
-    let mut stream = reader.into_inner();
+async fn handle_conn(mut stream: TcpStream, policy: &NetPolicy, events: &UnboundedSender<NetEvent>) -> io::Result<()> {
+    let line = match tokio::time::timeout(HEADER_READ_TIMEOUT, read_request_line(&mut stream)).await {
+        Ok(Ok(Some(line))) => line,
+        Ok(Ok(None)) | Err(_) => return Ok(()),
+        Ok(Err(e)) => return Err(e),
+    };
 
     let mut parts = line.trim_end().splitn(3, ' ');
     let (Some(method), Some(target), Some(_version)) = (parts.next(), parts.next(), parts.next()) else {
@@ -161,18 +197,47 @@ async fn handle_conn(stream: TcpStream, policy: &NetPolicy, events: &UnboundedSe
         return Ok(());
     };
 
+    if is_connect {
+        // Drain the rest of the CONNECT request (any headers, then the blank line that ends it) before the
+        // tunnel starts: these are the proxy's own request metadata, not payload to forward upstream.
+        loop {
+            match tokio::time::timeout(HEADER_READ_TIMEOUT, read_request_line(&mut stream)).await {
+                Ok(Ok(Some(l))) if l == "\r\n" || l == "\n" => break,
+                Ok(Ok(Some(_))) => continue,
+                _ => return Ok(()),
+            }
+        }
+    }
     let mut upstream = TcpStream::connect(addr).await?;
     if is_connect {
         stream.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await?;
     } else {
-        // Plain HTTP: forward the request line and whatever headers were already buffered as-is.
+        // Plain HTTP: forward the request line; `copy_bidirectional` below reads everything after it
+        // (headers, body, response) straight off the sockets in both directions.
         upstream.write_all(line.as_bytes()).await?;
-        if !buffered.is_empty() {
-            upstream.write_all(&buffered).await?;
-        }
     }
     tokio::io::copy_bidirectional(&mut stream, &mut upstream).await?;
     Ok(())
+}
+
+/// Reads one line (through `\n`, inclusive) directly off `stream`, capped at `MAX_REQUEST_LINE` bytes so a
+/// client that never sends a newline cannot grow this process's memory without bound. `Ok(None)` means the
+/// connection closed before a line arrived, or the cap was hit; either way the caller just drops it.
+async fn read_request_line(stream: &mut TcpStream) -> io::Result<Option<String>> {
+    let mut line = Vec::new();
+    let mut byte = [0u8; 1];
+    loop {
+        if line.len() >= MAX_REQUEST_LINE {
+            return Ok(None);
+        }
+        if stream.read(&mut byte).await? == 0 {
+            return Ok(None);
+        }
+        line.push(byte[0]);
+        if byte[0] == b'\n' {
+            return Ok(Some(String::from_utf8_lossy(&line).into_owned()));
+        }
+    }
 }
 
 /// `CONNECT host:port` or an absolute-form `http://host[:port]/path` request line's authority.
