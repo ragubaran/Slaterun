@@ -121,7 +121,7 @@ async fn drive(cfg: &Config, log: &Log, run_id: &str, mode: Mode) -> Result<Stri
         run_id,
         providers: &providers,
         client: &client,
-        mcp: &mcp,
+        mcp: &mut mcp,
         effects,
         budget: Budget::new(&cfg.run.budget),
         loops: LoopDetector::default(),

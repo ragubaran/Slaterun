@@ -1,4 +1,4 @@
-use crate::config::{Config, SandboxFs};
+use crate::config::{Config, SandboxFs, SandboxNet, Toolset};
 use crate::tools::BUILTIN_TOOL_NAMES;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -22,6 +22,20 @@ pub fn check(cfg: &Config) -> Report {
             if a.sandbox.as_ref().is_some_and(|s| s.fs == SandboxFs::Off) {
                 report.warnings.push(format!("agent `{name}` sets sandbox.fs to `off`; its commands can write anywhere"));
             }
+        }
+    }
+    for (name, a) in &cfg.agents {
+        let sb = cfg.sandbox_for(a);
+        let risky_tool = a.toolsets.iter().any(|t| matches!(t, Toolset::Shell { .. } | Toolset::Mcp { .. }));
+        if sb.net == SandboxNet::Allow && risky_tool {
+            report.warnings.push(format!(
+                "agent `{name}` has sandbox.net: allow with a shell or MCP tool: unrestricted egress, no allowlist (consider net: proxy)"
+            ));
+        }
+        if sb.net == SandboxNet::Proxy && sb.net_allow.is_empty() {
+            report
+                .warnings
+                .push(format!("agent `{name}` has sandbox.net: proxy with no net_allow hosts: every connection will be refused"));
         }
     }
     for kind in cfg.board.keys() {

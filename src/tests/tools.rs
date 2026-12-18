@@ -35,27 +35,27 @@ fn builds_defs_in_order() {
 #[tokio::test]
 async fn runs_builtins_functions_and_policies() {
     let (dir, _c, t) = setup();
-    let m = Mcp::default();
+    let mut m = Mcp::default();
     let base = dir.path();
-    let r = t.exec(&m, base, "think", &json!({"thought": "x"})).await.unwrap();
-    assert_eq!(r, json!({"output": "ok", "is_error": false, "approved_by": "policy"}));
-    let r = t.exec(&m, base, "write_file", &json!({"path": "out/a.txt", "content": "hello"})).await.unwrap();
+    let r = t.exec(&mut m, base, "think", &json!({"thought": "x"})).await.unwrap();
+    assert_eq!(r, json!({"output": "ok", "is_error": false, "approved_by": "policy", "net_events": []}));
+    let r = t.exec(&mut m, base, "write_file", &json!({"path": "out/a.txt", "content": "hello"})).await.unwrap();
     assert_eq!(r["is_error"], false);
-    let r = t.exec(&m, base, "read_file", &json!({"path": "out/a.txt"})).await.unwrap();
+    let r = t.exec(&mut m, base, "read_file", &json!({"path": "out/a.txt"})).await.unwrap();
     assert_eq!(r["output"], "hello");
     for bad in ["../etc/passwd", "/etc/passwd", ""] {
-        let r = t.exec(&m, base, "read_file", &json!({"path": bad})).await.unwrap();
+        let r = t.exec(&mut m, base, "read_file", &json!({"path": bad})).await.unwrap();
         assert_eq!(r["is_error"], true, "{bad}");
     }
-    let r = t.exec(&m, base, "shell", &json!({"command": "printf hi"})).await.unwrap();
+    let r = t.exec(&mut m, base, "shell", &json!({"command": "printf hi"})).await.unwrap();
     assert_eq!(r["output"], "hi");
-    let r = t.exec(&m, base, "echo", &json!({"msg": "yo"})).await.unwrap();
+    let r = t.exec(&mut m, base, "echo", &json!({"msg": "yo"})).await.unwrap();
     assert_eq!(r["output"], "{\"msg\":\"yo\"}");
-    let r = t.exec(&m, base, "blocked", &json!({})).await.unwrap();
-    assert_eq!(r, json!({"output": "denied by policy", "is_error": true, "approved_by": "policy"}));
-    let r = t.exec(&m, base, "nope", &json!({})).await.unwrap();
+    let r = t.exec(&mut m, base, "blocked", &json!({})).await.unwrap();
+    assert_eq!(r, json!({"output": "denied by policy", "is_error": true, "approved_by": "policy", "net_events": []}));
+    let r = t.exec(&mut m, base, "nope", &json!({})).await.unwrap();
     assert_eq!(r["is_error"], true);
-    let r = t.exec(&m, base, "think", &json!({"_invalid_json": "x"})).await.unwrap();
+    let r = t.exec(&mut m, base, "think", &json!({"_invalid_json": "x"})).await.unwrap();
     assert_eq!(r["output"], "arguments were not valid JSON");
 }
 
@@ -115,23 +115,23 @@ async fn symlinks_escaping_project_are_rejected() {
     std::fs::write(base.join("inside.txt"), "ok").unwrap();
     symlink(base.join("inside.txt"), base.join("ok_link.txt")).unwrap();
 
-    let m = Mcp::default();
+    let mut m = Mcp::default();
     // Reading a symlink pointing outside must fail.
-    let r = t.exec(&m, base, "read_file", &json!({"path": "escape_file.txt"})).await.unwrap();
+    let r = t.exec(&mut m, base, "read_file", &json!({"path": "escape_file.txt"})).await.unwrap();
     assert_eq!(r["is_error"], true);
     // Writing through a symlinked directory pointing outside must fail.
     let r = t
-        .exec(&m, base, "write_file", &json!({"path": "escape_dir/sub/pwn.txt", "content": "x"}))
+        .exec(&mut m, base, "write_file", &json!({"path": "escape_dir/sub/pwn.txt", "content": "x"}))
         .await
         .unwrap();
     assert_eq!(r["is_error"], true);
     assert!(!outside.path().join("sub/pwn.txt").exists());
     // Writing through a dangling symlink pointing outside must fail.
-    let r = t.exec(&m, base, "write_file", &json!({"path": "dangling.txt", "content": "x"})).await.unwrap();
+    let r = t.exec(&mut m, base, "write_file", &json!({"path": "dangling.txt", "content": "x"})).await.unwrap();
     assert_eq!(r["is_error"], true);
     assert!(!outside.path().join("nonexistent.txt").exists());
     // Symlink staying inside the project is allowed.
-    let r = t.exec(&m, base, "read_file", &json!({"path": "ok_link.txt"})).await.unwrap();
+    let r = t.exec(&mut m, base, "read_file", &json!({"path": "ok_link.txt"})).await.unwrap();
     assert_eq!(r["is_error"], false);
     assert_eq!(r["output"], "ok");
 }
@@ -152,7 +152,7 @@ run: {}
 "#;
     let cfg = parse(yaml, dir.path()).unwrap();
     let tools = build(&cfg, &cfg.agents["a"], &[]).unwrap();
-    let r = tools.exec(&Mcp::default(), dir.path(), "write_file", &json!({"path": "a.txt", "content": "x"})).await.unwrap();
+    let r = tools.exec(&mut Mcp::default(), dir.path(), "write_file", &json!({"path": "a.txt", "content": "x"})).await.unwrap();
     assert_eq!(r["is_error"], true);
     assert!(r["output"].as_str().unwrap().contains("read-only"));
     assert!(!dir.path().join("a.txt").exists());
@@ -183,31 +183,31 @@ run: {}
         tools: vec![ToolDef { name: "remote".into(), description: "Remote.".into(), schema: json!({"type": "object"}) }],
     };
     let tools = build(&cfg, &cfg.agents["a"], &[listed]).unwrap();
-    let m = Mcp::default();
+    let mut m = Mcp::default();
 
     // Unconnected MCP slot surfaces error as tool result without panicking.
-    let r = tools.exec(&m, dir.path(), "remote", &json!({})).await.unwrap();
+    let r = tools.exec(&mut m, dir.path(), "remote", &json!({})).await.unwrap();
     assert_eq!(r["is_error"], true);
     assert!(r["output"].as_str().unwrap().contains("not connected"));
 
     // `read_file` on a missing inside-project file returns `read failed`.
-    let r = tools.exec(&m, dir.path(), "read_file", &json!({"path": "missing.txt"})).await.unwrap();
+    let r = tools.exec(&mut m, dir.path(), "read_file", &json!({"path": "missing.txt"})).await.unwrap();
     assert_eq!(r["is_error"], true);
     assert!(r["output"].as_str().unwrap().contains("read failed"));
 
     // In non-interactive test runners (stdin is not a terminal) or closed stdin, `Approve::Ask` denies safely.
     if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-        let r = tools.exec(&m, dir.path(), "write_file", &json!({"path": "x.txt", "content": "hi"})).await.unwrap();
-        assert_eq!(r, json!({"output": "denied by user", "is_error": true, "approved_by": "user"}));
+        let r = tools.exec(&mut m, dir.path(), "write_file", &json!({"path": "x.txt", "content": "hi"})).await.unwrap();
+        assert_eq!(r, json!({"output": "denied by user", "is_error": true, "approved_by": "user", "net_events": []}));
     }
 }
 
 #[tokio::test]
 async fn read_file_refuses_non_regular_files_and_caps_size() {
     let (dir, _c, t) = setup();
-    let (m, base) = (Mcp::default(), dir.path());
+    let (mut m, base) = (Mcp::default(), dir.path());
     std::fs::write(base.join("big.txt"), "x".repeat(60_000)).unwrap();
-    let r = t.exec(&m, base, "read_file", &json!({"path": "big.txt"})).await.unwrap();
+    let r = t.exec(&mut m, base, "read_file", &json!({"path": "big.txt"})).await.unwrap();
     let out = r["output"].as_str().unwrap();
     assert_eq!(r["is_error"], false);
     assert!(out.ends_with("[truncated to 50000 bytes]") && out.len() < 50_100, "{}", out.len());
@@ -215,7 +215,7 @@ async fn read_file_refuses_non_regular_files_and_caps_size() {
     // A FIFO would block `open` forever; it must be refused without opening it.
     assert!(std::process::Command::new("mkfifo").arg(base.join("pipe")).status().unwrap().success());
     let args = json!({"path": "pipe"});
-    let read = t.exec(&m, base, "read_file", &args);
+    let read = t.exec(&mut m, base, "read_file", &args);
     let r = tokio::time::timeout(std::time::Duration::from_secs(5), read).await.expect("read_file hung on a FIFO").unwrap();
     assert_eq!(r["is_error"], true);
     assert!(r["output"].as_str().unwrap().contains("not a regular file"), "{r}");
@@ -224,23 +224,23 @@ async fn read_file_refuses_non_regular_files_and_caps_size() {
 #[tokio::test]
 async fn write_file_cannot_overwrite_the_run_log() {
     let (dir, _c, t) = setup();
-    let (m, base) = (Mcp::default(), dir.path());
+    let (mut m, base) = (Mcp::default(), dir.path());
     std::fs::write(base.join("slaterun.db"), "log").unwrap();
     crate::sandbox::protect_run_log(&base.join("slaterun.db"), Some(&base.join("state")));
     for name in ["slaterun.db", "slaterun.db-wal", "slaterun.db-shm"] {
-        let r = t.exec(&m, base, "write_file", &json!({"path": name, "content": "forged"})).await.unwrap();
+        let r = t.exec(&mut m, base, "write_file", &json!({"path": name, "content": "forged"})).await.unwrap();
         assert_eq!(r["is_error"], true, "{name}");
         assert!(r["output"].as_str().unwrap().contains("run log"), "{r}");
     }
     // The head-hash anchors are protected like the log: a forged entry would defeat `slaterun verify`.
     std::fs::create_dir(base.join("state")).unwrap();
-    let r = t.exec(&m, base, "write_file", &json!({"path": "state/anchors", "content": "forged"})).await.unwrap();
+    let r = t.exec(&mut m, base, "write_file", &json!({"path": "state/anchors", "content": "forged"})).await.unwrap();
     assert_eq!(r["is_error"], true, "{r}");
     assert!(!base.join("state/anchors").exists());
     // Other names for the same file are refused too: a different case (macOS volumes are case-insensitive) and a hard link.
     std::fs::hard_link(base.join("slaterun.db"), base.join("alias.txt")).unwrap();
     for name in ["SLATERUN.DB", "alias.txt"] {
-        let r = t.exec(&m, base, "write_file", &json!({"path": name, "content": "forged"})).await.unwrap();
+        let r = t.exec(&mut m, base, "write_file", &json!({"path": name, "content": "forged"})).await.unwrap();
         assert_eq!(r["is_error"], true, "{name}");
     }
     // The path check can be raced, so the file that was actually opened is checked too; a hard link is the same inode.
@@ -248,6 +248,6 @@ async fn write_file_cannot_overwrite_the_run_log() {
     assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
     assert_eq!(std::fs::read_to_string(base.join("slaterun.db")).unwrap(), "log");
     // An unrelated file is still writable.
-    let r = t.exec(&m, base, "write_file", &json!({"path": "notes.txt", "content": "ok"})).await.unwrap();
+    let r = t.exec(&mut m, base, "write_file", &json!({"path": "notes.txt", "content": "ok"})).await.unwrap();
     assert_eq!(r["is_error"], false);
 }

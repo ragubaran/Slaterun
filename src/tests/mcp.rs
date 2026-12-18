@@ -82,14 +82,14 @@ for line in sys.stdin:
     assert_eq!(defs[0].name, "echo");
     assert_eq!(defs[0].description, "Echo input.");
 
-    let (out, err) = m.call(slot, "echo", &json!({"msg": "hello"})).await.unwrap();
+    let (out, err, _) = m.call(slot, "echo", &json!({"msg": "hello"})).await.unwrap();
     assert!(!err && out == "got:hello", "{out}");
 
-    let (out, err) = m.call(slot, "echo", &json!({"msg": "oops", "fail": true})).await.unwrap();
+    let (out, err, _) = m.call(slot, "echo", &json!({"msg": "oops", "fail": true})).await.unwrap();
     assert!(err && out == "got:oops", "{out}");
 
     // Non-object arguments exercise the `None` branch of `args.as_object()`.
-    let (out, err) = m.call(slot, "echo", &json!("raw")).await.unwrap();
+    let (out, err, _) = m.call(slot, "echo", &json!("raw")).await.unwrap();
     assert!(!err && out == "got:none", "{out}");
 }
 
@@ -104,6 +104,6 @@ async fn lists_and_calls_a_real_server_when_configured() {
     let listed = m.connect(slot, &parts[0], &parts[1..], Path::new("."), &sb).await.unwrap();
     let defs: Vec<ToolDef> = serde_json::from_value(listed).unwrap();
     let echo = defs.iter().find(|d| d.name == "echo").expect("server-everything has an echo tool");
-    let (out, err) = m.call(slot, &echo.name, &json!({"message": "hi"})).await.unwrap();
+    let (out, err, _) = m.call(slot, &echo.name, &json!({"message": "hi"})).await.unwrap();
     assert!(!err && out.contains("hi"), "{out}");
 }
